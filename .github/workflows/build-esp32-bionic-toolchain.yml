@@ -124,6 +124,20 @@ jobs:
           echo "=== overlays tree ==="
           ls -la /tmp/ctng-build/overlays
           find /tmp/ctng-build/overlays -maxdepth 2 -not -path '*/.git*' | head -60
+          # Binary wrapper source: 901-xtensa_esp_bin_wrappers.sh does
+          # CT_Pushd "$CT_TOP_DIR/esp-toolchain-bin-wrappers/gnu-xtensa-toolchian"
+          echo "=== 901-xtensa_esp_bin_wrappers.sh ==="
+          cat /tmp/ctng/scripts/build/companion_libs/901-xtensa_esp_bin_wrappers.sh
+          if [ ! -d /tmp/ctng-build/esp-toolchain-bin-wrappers ]; then
+            git clone --depth 1 https://github.com/espressif/esp-toolchain-bin-wrappers.git \
+              /tmp/ctng-build/esp-toolchain-bin-wrappers
+          fi
+          echo "=== esp-toolchain-bin-wrappers tree ==="
+          find /tmp/ctng-build/esp-toolchain-bin-wrappers -maxdepth 2 -not -path '*/.git*' | head -40
+          if [ ! -d /tmp/ctng-build/esp-toolchain-bin-wrappers/gnu-xtensa-toolchian ]; then
+            echo "::error::gnu-xtensa-toolchian missing from esp-toolchain-bin-wrappers; see tree above"
+            exit 1
+          fi
           # Fail fast (seconds, not 6 minutes): do what the real build will do.
           make -C /tmp/ctng-build/xtensa-dynconfig clean
           make -C /tmp/ctng-build/xtensa-dynconfig CC=gcc CONF_DIR=/tmp/ctng-build/overlays
