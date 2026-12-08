@@ -223,6 +223,7 @@ class BoardRepository(
 
             // For esp32:esp32, install precompiled chip SDK libs (e.g. esp32s3-libs, esp32-libs)
             if (pkg.architecture.equals("esp32", ignoreCase = true)) {
+                purgeStaleEsp32SdkLibs()
                 val defaultChipLibs = listOf("esp32s3-libs", "esp32-libs")
                 val declaredLibs = pkg.requiredTools
                     .map { it.substringBefore('@') }
@@ -267,8 +268,9 @@ class BoardRepository(
     /** 3.x ships one combined "esp32-arduino-libs" archive; 4.x ships per-chip "<mcu>-libs". */
     private fun findChipLibsTool(mcu: String): ToolchainInfo? {
         val tools = _indexToolchains.value
-        return tools.firstOrNull { it.name.equals("${mcu}-libs", true) && it.downloadUrl.isNotBlank() }
-            ?: tools.firstOrNull { it.name.equals("esp32-arduino-libs", true) && it.downloadUrl.isNotBlank() }
+        // The pinned 3.x core declares esp32-arduino-libs; per-chip "<mcu>-libs" entries in the index belong to 4.x.
+        return tools.firstOrNull { it.name.equals("esp32-arduino-libs", true) && it.downloadUrl.isNotBlank() }
+            ?: tools.firstOrNull { it.name.equals("${mcu}-libs", true) && it.downloadUrl.isNotBlank() }
     }
 
     suspend fun removePackage(packageId: String) = withContext(Dispatchers.IO) {
@@ -304,15 +306,30 @@ class BoardRepository(
             add(File(storage.toolchainsDir, "esp32_${mcu}-libs/$mcu"))
             add(File(storage.toolchainsDir, "esp32_${mcu}-libs/${mcu}-libs"))
             add(File(storage.toolchainsDir, "esp32_${mcu}-libs"))
-            storage.toolchainsDir.listFiles()?.filter {
-                it.isDirectory && it.name.contains(mcu, true)
-            }?.forEach {
-                add(File(it, mcu))
-                add(File(it, "${mcu}-libs"))
-                add(it)
-            }
         }
-        return candidates.firstNotNullOfOrNull { findSdkRootWithFlags(it, mcu) }
+        return candidates.firstNotNullOfOrNull { findSdkRootWithFlags(it, mcu)?.takeIf(::sdkMatchesPinnedCore) }
+    }
+
+    /** Rejects SDK libs built for GCC 15 (core 4.x) while the esp32 core is pinned to 3.x (GCC 14). */
+    private fun sdkMatchesPinnedCore(sdk: File): Boolean {
+        val policy = PackageIndexParser.PLATFORM_POLICIES["esp32:esp32"] ?: return true
+        if (policy.major >= 4) return true
+        return listOf("c_flags", "cpp_flags", "S_flags").none { n ->
+            val f = File(sdk, "flags/$n")
+            f.isFile && f.readText().let { it.contains("-fzero-init-padding-bits") || it.contains("-fno-malloc-dce") }
+        }
+    }
+
+    /** Deletes SDK libs left in toolchains/ by an earlier core (e.g. 4.0.0) so they can't be picked up again. */
+    private fun purgeStaleEsp32SdkLibs() {
+        storage.toolchainsDir.listFiles()?.filter {
+            it.isDirectory && (it.name.startsWith("esp32_") && (it.name.endsWith("-libs") || it.name == "esp32_sdk_libs"))
+        }?.forEach { dir ->
+            val stale = dir.walkTopDown().maxDepth(4).any { d ->
+                d.isDirectory && File(d, "flags/defines").isFile && !sdkMatchesPinnedCore(d)
+            }
+            if (stale) dir.deleteRecursively()
+        }
     }
 
     suspend fun ensureEsp32ChipLibsInstalled(
@@ -441,7 +458,16 @@ class BoardRepository(
                 }
             targetRoot.mkdirs()
             val finalMcuDir = File(targetRoot, mcu)
-            if (discoveredSdkRoot != null) {
+            if (toolInfo.name.equals("esp32-arduino-libs", true)) {
+                // One archive holds all chips (esp32, esp32s3, ...): keep each so later chips need no download.
+                stageDir.walkTopDown().maxDepth(4).filter {
+                    it.isDirectory && File(it, "flags/defines").isFile && File(it, "lib").isDirectory && File(it, "ld").isDirectory
+                }.toList().forEach { chipDir ->
+                    val dest = File(targetRoot, chipDir.name)
+                    dest.deleteRecursively()
+                    chipDir.copyRecursively(dest, overwrite = true)
+                }
+            } else if (discoveredSdkRoot != null) {
                 finalMcuDir.deleteRecursively()
                 discoveredSdkRoot.copyRecursively(finalMcuDir, overwrite = true)
             } else {
