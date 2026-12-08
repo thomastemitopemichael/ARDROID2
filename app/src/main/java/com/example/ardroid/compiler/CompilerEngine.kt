@@ -921,8 +921,11 @@ class CompilerEngine(
 
         // Resolve sibling compiler tools
         val cCompiler = resolveSiblingOrTool(compilerExec, "g++", "gcc", customToolchainDir) ?: compilerExec
-        val arTool = resolveSiblingOrTool(compilerExec, "g++", "gcc-ar", customToolchainDir)
-            ?: resolveSiblingOrTool(compilerExec, "g++", "ar", customToolchainDir)
+        // Prefer plain binutils `ar`: nothing here uses LTO, and `gcc-ar` needs liblto_plugin.so located
+        // relative to its own (symlinked, nativeLibraryDir-resolved) path, which fails on Android
+        // ("Cannot load plugin 'liblto_plugin.so'"). Fall back to gcc-ar only if `ar` is missing.
+        val arTool = resolveSiblingOrTool(compilerExec, "g++", "ar", customToolchainDir)
+            ?: resolveSiblingOrTool(compilerExec, "g++", "gcc-ar", customToolchainDir)
         val sizeTool = resolveSiblingOrTool(compilerExec, "g++", "size", customToolchainDir)
         val dynConfigFile = if (compilerExec.name.contains("xtensa-esp-elf", ignoreCase = true)) {
             toolchainManager.resolveDynConfigPlugin(mcu, customToolchainDir, compilerExec.parentFile)
