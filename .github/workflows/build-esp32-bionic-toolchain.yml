@@ -36,6 +36,29 @@ jobs:
           NDK_TOOLCHAIN="$SDK_DIR/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
           echo "NDK_TOOLCHAIN=$NDK_TOOLCHAIN" >> "$GITHUB_ENV"
 
+      - name: Create GNU-named wrappers for the NDK tools
+        env:
+          API: ${{ inputs.android_api_level }}
+        run: |
+          W=/tmp/ndkhost
+          mkdir -p "$W"
+          wrap() {
+            name="$1"; shift
+            printf '#!/bin/sh\nexec %s "$@"\n' "$*" > "$W/aarch64-linux-android-$name"
+            chmod +x "$W/aarch64-linux-android-$name"
+          }
+          CLANG="$NDK_TOOLCHAIN/aarch64-linux-android${API}-clang"
+          wrap gcc "$CLANG"
+          wrap cc "$CLANG"
+          wrap g++ "$CLANG++"
+          wrap c++ "$CLANG++"
+          wrap as "$CLANG -c -x assembler"
+          wrap ld "$NDK_TOOLCHAIN/ld.lld"
+          for t in ar nm objcopy objdump ranlib readelf strip; do
+            wrap "$t" "$NDK_TOOLCHAIN/llvm-$t"
+          done
+          "$W/aarch64-linux-android-gcc" --version
+
       - name: Build Espressif crosstool-NG
         run: |
           git clone --depth 1 --branch "${{ inputs.esp_toolchain_tag }}" \
@@ -57,8 +80,9 @@ jobs:
           cat >> .config <<EOF
           CT_CANADIAN=y
           CT_HOST="aarch64-linux-android"
-          CT_HOST_PREFIX="${NDK_TOOLCHAIN}/aarch64-linux-android${API}-"
+          CT_HOST_PREFIX="/tmp/ndkhost/aarch64-linux-android-"
           CT_HOST_SUFFIX=""
+          CT_PREFIX_DIR="/tmp/ctng-build/builds/xtensa-esp-elf"
           CT_EXTRA_CFLAGS_FOR_HOST="-fPIE -O2 -D__ANDROID_API__=${API}"
           CT_EXTRA_CXXFLAGS_FOR_HOST="-fPIE -O2 -D__ANDROID_API__=${API}"
           CT_EXTRA_LDFLAGS_FOR_HOST="-pie -static-libstdc++ -Wl,-z,max-page-size=16384"
@@ -95,6 +119,14 @@ jobs:
           grep -q "Machine:.*AArch64" /tmp/xtensa-elf-check.txt
           grep -q "/system/bin/linker64" /tmp/xtensa-elf-check.txt
           tar -cJf /tmp/ardroid-xtensa-esp-elf-android-arm64.tar.xz -C /tmp/ctng-build/builds xtensa-esp-elf
+
+      - name: Upload build log if it failed
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ctng-build-log
+          path: /tmp/ctng-build/build.log
+          if-no-files-found: ignore
 
       - name: Upload Bionic Toolchain Archive
         uses: actions/upload-artifact@v6
