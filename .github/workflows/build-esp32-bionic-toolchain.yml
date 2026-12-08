@@ -68,6 +68,28 @@ jobs:
           ./configure --enable-local
           make -j"$(nproc)"
 
+      - name: Teach the Rust wrapper step about Android
+        run: |
+          cd /tmp/ctng
+          python3 - <<'PY'
+          import pathlib, re
+          pattern = re.compile(r'^[ \t]*(?:function[ \t]+)?[\w:]*map_triplet_to_rust[ \t]*(?:\(\))?[ \t]*\{[ \t]*\n', re.M)
+          fix = '    case "$1" in *-linux-android*) echo "aarch64-linux-android"; return 0 ;; esac\n'
+          found = False
+          for f in pathlib.Path('scripts').rglob('*'):
+              if not f.is_file():
+                  continue
+              text = f.read_text(errors='ignore')
+              m = pattern.search(text)
+              if m:
+                  f.write_text(text[:m.end()] + fix + text[m.end():])
+                  print('Patched', f)
+                  print(text[m.start():m.start() + 1500])
+                  found = True
+          if not found:
+              raise SystemExit('map_triplet_to_rust not found')
+          PY
+
       - name: Configure and build Canadian-cross xtensa-esp-elf for aarch64-linux-android
         env:
           API: ${{ inputs.android_api_level }}
@@ -95,6 +117,7 @@ jobs:
           export AR_FOR_HOST="${NDK_TOOLCHAIN}/llvm-ar"
           export RANLIB_FOR_HOST="${NDK_TOOLCHAIN}/llvm-ranlib"
           export STRIP_FOR_HOST="${NDK_TOOLCHAIN}/llvm-strip"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_FOR_HOST"
           if ! /tmp/ctng/ct-ng build; then
             echo "crosstool-NG build failed; last 120 lines of build.log:"
             tail -n 120 /tmp/ctng-build/build.log || true
