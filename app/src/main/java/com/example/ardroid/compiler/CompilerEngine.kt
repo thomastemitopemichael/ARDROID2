@@ -633,6 +633,12 @@ class CompilerEngine(
             .redirectErrorStream(true)
         command.firstOrNull()?.let { exe ->
             val binDir = File(exe).parentFile
+            if (binDir?.parentFile?.name == "xtensa-bundled") {
+                pb.environment()["GCC_EXEC_PREFIX"] = "${binDir.parent}/lib/gcc/"
+                command.firstOrNull { it.startsWith("-mdynconfig=") }?.let {
+                    pb.environment()["XTENSA_GNU_CONFIG"] = it.substringAfter("=")
+                }
+            }
             if (binDir != null) {
                 val rootDir = binDir.parentFile ?: binDir
                 val libDirs = buildList {
