@@ -71,7 +71,13 @@ class BoardRepository(
         val finalPackages = aggregatedPackages.values.map { pkg ->
             val inst = installedById[pkg.packageId]
             if (inst != null) {
-                val hasUpdate = PackageIndexParser.compareVersions(pkg.version, inst.version) > 0
+                val pinned = PackageIndexParser.PLATFORM_POLICIES[pkg.packageId]
+                // For a pinned platform, an installed release on another major line (e.g. 4.x) must be reinstalled.
+                val hasUpdate = if (pinned != null && inst.version.substringBefore('.').toIntOrNull() != pinned.major) {
+                    pkg.version != inst.version
+                } else {
+                    PackageIndexParser.compareVersions(pkg.version, inst.version) > 0
+                }
                 pkg.copy(
                     isInstalled = true,
                     installedPath = inst.installPath,
@@ -220,13 +226,13 @@ class BoardRepository(
                 val defaultChipLibs = listOf("esp32s3-libs", "esp32-libs")
                 val declaredLibs = pkg.requiredTools
                     .map { it.substringBefore('@') }
-                    .filter { it in defaultChipLibs }
+                    .filter { it in defaultChipLibs || it == "esp32-arduino-libs" }
+                    .flatMap { if (it == "esp32-arduino-libs") defaultChipLibs else listOf(it) }
+                    .distinct()
                     .ifEmpty { defaultChipLibs }
                 for ((libIdx, libName) in declaredLibs.withIndex()) {
                     val mcu = libName.removeSuffix("-libs").lowercase()
-                    val toolInfo = _indexToolchains.value.firstOrNull {
-                        it.name.equals(libName, ignoreCase = true) && it.downloadUrl.isNotBlank()
-                    } ?: continue
+                    val toolInfo = findChipLibsTool(mcu) ?: continue
                     val targetLibsRoot = File(destDir, "tools/esp32-arduino-libs")
                     val existing = findEsp32SdkDirForMcu(mcu)
                     if (existing == null || !File(existing, "flags/defines").isFile) {
@@ -256,6 +262,13 @@ class BoardRepository(
             archiveFile.delete()
             Result.failure(t)
         }
+    }
+
+    /** 3.x ships one combined "esp32-arduino-libs" archive; 4.x ships per-chip "<mcu>-libs". */
+    private fun findChipLibsTool(mcu: String): ToolchainInfo? {
+        val tools = _indexToolchains.value
+        return tools.firstOrNull { it.name.equals("${mcu}-libs", true) && it.downloadUrl.isNotBlank() }
+            ?: tools.firstOrNull { it.name.equals("esp32-arduino-libs", true) && it.downloadUrl.isNotBlank() }
     }
 
     suspend fun removePackage(packageId: String) = withContext(Dispatchers.IO) {
@@ -309,9 +322,7 @@ class BoardRepository(
         findEsp32SdkDir(board)?.let { return@withContext it }
         val mcu = board.mcu.lowercase()
         val libToolName = "${mcu}-libs"
-        val toolInfo = _indexToolchains.value.firstOrNull {
-            it.name.equals(libToolName, ignoreCase = true) && it.downloadUrl.isNotBlank()
-        } ?: return@withContext null
+        val toolInfo = findChipLibsTool(mcu) ?: return@withContext null
         if (!storage.isOnline()) return@withContext null
 
         val pkgDir = File(storage.packagesDir, board.packageId.replace(":", "_"))
@@ -333,7 +344,7 @@ class BoardRepository(
         if (!storage.isOnline()) {
             return@withContext Result.failure(IllegalStateException("Internet connection required to download ESP32 SDK libraries."))
         }
-        if (_indexToolchains.value.none { it.name.endsWith("-libs", true) }) {
+        if (_indexToolchains.value.none { it.name.endsWith("-libs", true) || it.name.equals("esp32-arduino-libs", true) }) {
             refreshRemoteIndexes { status -> onProgress(0.05f, status) }
         }
         val missing = mcus.map { it.lowercase() }.filter { findEsp32SdkDirForMcu(it) == null }
@@ -350,9 +361,7 @@ class BoardRepository(
         var installedCount = 0
         for ((idx, mcu) in missing.withIndex()) {
             val libName = "${mcu}-libs"
-            val toolInfo = _indexToolchains.value.firstOrNull {
-                it.name.equals(libName, ignoreCase = true) && it.downloadUrl.isNotBlank()
-            } ?: return@withContext Result.failure(
+            val toolInfo = findChipLibsTool(mcu) ?: return@withContext Result.failure(
                 IllegalStateException("Index entry for $libName not found. Tap Sync in Board Manager first.")
             )
             onProgress(
@@ -423,6 +432,10 @@ class BoardRepository(
             }
             ArchiveExtractor.extract(archiveFile, stageDir)
             val discoveredSdkRoot = findSdkRootWithFlags(stageDir, mcu)
+                ?: stageDir.walkTopDown().maxDepth(5).firstOrNull {
+                    it.isDirectory && it.name.equals(mcu, true) &&
+                        File(it, "flags/defines").isFile && File(it, "lib").isDirectory
+                }
                 ?: stageDir.walkTopDown().maxDepth(3).firstOrNull {
                     it.isDirectory && File(it, "flags/defines").isFile && File(it, "lib").isDirectory
                 }
@@ -464,7 +477,7 @@ class BoardRepository(
             maintainer = "Espressif Systems",
             name = "esp32 by Espressif Systems",
             architecture = "esp32",
-            version = "3.0.7",
+            version = "3.3.4",
             description = "Official Arduino-ESP32 & ESP-IDF board platform (ESP32, S2, S3, C3, C6). Refresh remote index for exact release archive.",
             indexUrl = OFFICIAL_INDEX_URLS[1],
             archiveUrl = "",
