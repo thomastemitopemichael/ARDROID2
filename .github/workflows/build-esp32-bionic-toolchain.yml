@@ -73,9 +73,21 @@ jobs:
           wrapc c++ "$CLANG++"
           wrap as "$CLANG -c -x assembler"
           wrap ld "$NDK_TOOLCHAIN/ld.lld"
-          for t in ar nm objcopy objdump ranlib readelf strip; do
+          for t in ar nm objcopy objdump ranlib readelf; do
             wrap "$t" "$NDK_TOOLCHAIN/llvm-$t"
           done
+          # ct-ng's "Stripping all toolchain executables" runs "strip --strip-all -v FILE";
+          # llvm-strip rejects -v ("unknown argument '-v'"), so drop it.
+          cat > "$W/aarch64-linux-android-strip" <<EOS
+          #!/bin/sh
+          args=""
+          for a in "\$@"; do
+            [ "\$a" = "-v" ] && continue
+            args="\$args '\$a'"
+          done
+          eval exec "$NDK_TOOLCHAIN/llvm-strip" \$args
+          EOS
+          chmod +x "$W/aarch64-linux-android-strip"
           "$W/aarch64-linux-android-gcc" --version
 
       - name: Build Espressif crosstool-NG
