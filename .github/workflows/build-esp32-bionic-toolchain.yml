@@ -21,6 +21,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift
+          df -h /
+
       - name: Install Canadian-Cross host build dependencies
         run: |
           sudo apt-get update
@@ -96,6 +102,16 @@ jobs:
         run: |
           mkdir -p /tmp/ctng-build
           cd /tmp/ctng-build
+          # The failed run died in do_xtensa_dynconfig_for_build because
+          # $CT_TOP_DIR/xtensa-dynconfig never got created. Show the script
+          # for diagnosis and pre-seed the directory if it is missing.
+          echo "=== 900-xtensa_dynconfig.sh ==="
+          cat /tmp/ctng/scripts/build/companion_libs/900-xtensa_dynconfig.sh
+          if [ ! -d /tmp/ctng-build/xtensa-dynconfig ]; then
+            git clone --depth 1 https://github.com/espressif/xtensa-dynconfig.git \
+              /tmp/ctng-build/xtensa-dynconfig
+          fi
+          ls -la /tmp/ctng-build/xtensa-dynconfig
           /tmp/ctng/ct-ng xtensa-esp-elf
           # Dynamic Bionic PIE (-fPIE -pie -static-libstdc++): required so GCC can dlopen(xtensa_esp32s3.so)
           # while remaining a self-contained Android Bionic executable needing only libc.so/libm.so/libdl.so.
@@ -110,7 +126,9 @@ jobs:
           CT_EXTRA_LDFLAGS_FOR_HOST="-pie -static-libstdc++ -Wl,-z,max-page-size=16384"
           # CT_STATIC_TOOLCHAIN is not set
           EOF
+          sed -i 's/^CT_LOG_PROGRESS_BAR=y/# CT_LOG_PROGRESS_BAR is not set/' .config
           /tmp/ctng/ct-ng olddefconfig
+          grep -i -E 'dynconfig|CANADIAN|STATIC_TOOLCHAIN|PROGRESS_BAR' .config || true
           export PATH="${NDK_TOOLCHAIN}:${PATH}"
           export CC_FOR_HOST="${NDK_TOOLCHAIN}/aarch64-linux-android${API}-clang"
           export CXX_FOR_HOST="${NDK_TOOLCHAIN}/aarch64-linux-android${API}-clang++"
