@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   build-debug-apk:
@@ -148,6 +149,39 @@ jobs:
           echo "ARDROID_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "ARDROID_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "Building versionCode=$VERSION_CODE versionName=$VERSION_NAME"
+
+      - name: Download the Android ESP32 compiler
+        uses: actions/download-artifact@v7
+        with:
+          name: xtensa-esp-elf-aarch64-linux-android
+          run-id: 48089869558
+          github-token: ${{ github.token }}
+          path: /tmp/xt
+
+      - name: Put the compiler into the app
+        run: |
+          tar -xJf /tmp/xt/ardroid-xtensa-esp-elf-android-arm64.tar.xz -C /tmp/xt
+          T=/tmp/xt/xtensa-esp-elf
+          ROOT="$PWD/app/src/main"
+          JNI="$ROOT/jniLibs/arm64-v8a"
+          mkdir -p "$JNI" "$ROOT/assets"
+          MAP="$ROOT/assets/xtensa-map.txt"
+          : > "$MAP"
+          add() { cp -L "$T/$1" "$JNI/$2"; chmod u+w "$JNI/$2"; echo "$1 $2" >> "$MAP"; }
+          for t in g++ gcc ar gcc-ar objcopy size; do
+            add "bin/xtensa-esp-elf-$t" "libxt_$(echo "$t" | tr '+-' 'p_').so"
+          done
+          for t in as ld ar ranlib nm; do add "xtensa-esp-elf/bin/$t" "libxt_t_$t.so"; done
+          V=libexec/gcc/xtensa-esp-elf/14.2.0
+          for t in cc1 cc1plus collect2 lto-wrapper; do add "$V/$t" "libxt_$(echo "$t" | tr '-' '_').so"; done
+          add "$V/liblto_plugin.so" libxt_lto_plugin.so
+          for c in esp32 esp32s2 esp32s3; do add "lib/xtensa_$c.so" "libxt_dyn_$c.so"; done
+          cd "$T"
+          zip -qr "$ROOT/assets/xtensa-data.zip" lib/gcc xtensa-esp-elf/include \
+            xtensa-esp-elf/sys-include xtensa-esp-elf/lib \
+            -x '*/plugin/*' 'xtensa-esp-elf/lib/esp32/*' 'xtensa-esp-elf/lib/esp32s2/*' \
+               'lib/gcc/*/esp32/*' 'lib/gcc/*/esp32s2/*'
+          du -sh "$JNI" "$ROOT/assets"
 
       - name: Build Debug APK
         id: build
