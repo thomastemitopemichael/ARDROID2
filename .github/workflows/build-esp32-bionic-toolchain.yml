@@ -160,7 +160,20 @@ jobs:
           sed -i 's/^CT_LOG_PROGRESS_BAR=y/# CT_LOG_PROGRESS_BAR is not set/' .config
           /tmp/ctng/ct-ng olddefconfig
           grep -i -E 'dynconfig|CANADIAN|STATIC_TOOLCHAIN|PROGRESS_BAR' .config || true
-          export PATH="${NDK_TOOLCHAIN}:${PATH}"
+          # Diagnostics: where does the clang-only -Qunused-arguments come from?
+          grep -n 'Qunused' .config || echo "(not in .config)"
+          grep -rn 'Qunused-arguments' /tmp/ctng/scripts /tmp/ctng/config /tmp/ctng/samples 2>/dev/null | head -20 || true
+          # Remove it from any *_FOR_BUILD flag in .config (build-side compiler is GNU g++)
+          sed -i '/FOR_BUILD/ s/ *-Qunused-arguments//g' .config
+          # Safety net: GNU gcc/g++ for the BUILD machine reject clang-only flags
+          # that leak into the shared flag lists. Shim strips just that flag.
+          mkdir -p /tmp/buildshim
+          printf '%s\n' '#!/bin/bash' \
+            'args=(); for a in "$@"; do [ "$a" = "-Qunused-arguments" ] || args+=("$a"); done' \
+            'exec "/usr/bin/$(basename "$0")" "${args[@]}"' > /tmp/buildshim/strip-q
+          chmod +x /tmp/buildshim/strip-q
+          for t in gcc g++ cc c++; do ln -sf strip-q "/tmp/buildshim/$t"; done
+          export PATH="/tmp/buildshim:${NDK_TOOLCHAIN}:${PATH}"
           export CC_FOR_HOST="${NDK_TOOLCHAIN}/aarch64-linux-android${API}-clang"
           export CXX_FOR_HOST="${NDK_TOOLCHAIN}/aarch64-linux-android${API}-clang++"
           export AR_FOR_HOST="${NDK_TOOLCHAIN}/llvm-ar"
