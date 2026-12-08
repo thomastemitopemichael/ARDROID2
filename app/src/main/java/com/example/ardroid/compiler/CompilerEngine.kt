@@ -1107,6 +1107,23 @@ class CompilerEngine(
             }
         }
 
+        // The link passes -Wl,--wrap=esp_bt_*mem_release, so every call to those functions is redirected to
+        // __wrap_*. If the core/SDK does not provide the wrapper (e.g. it is gated by a config macro) the link
+        // fails with "undefined reference to `__wrap_esp_bt_controller_mem_release'". Provide weak no-op
+        // fallbacks (ESP_OK == 0); a real strong definition elsewhere still takes precedence.
+        run {
+            val stubSrc = File(buildOutDir, "ardroid_wrap_stubs.c")
+            stubSrc.writeText(
+                """
+                __attribute__((weak)) int __wrap_esp_bt_controller_mem_release(int mode) { (void)mode; return 0; }
+                __attribute__((weak)) int __wrap_esp_bt_mem_release(int mode) { (void)mode; return 0; }
+                """.trimIndent() + "\n"
+            )
+            val stubObj = File(buildOutDir, "ardroid_wrap_stubs.o")
+            if (!compileSingleUnit(stubSrc, stubObj)) return false
+            sketchAndLibObjs.add(stubObj)
+        }
+
         // 3. Final Link
         val elfFile = File(buildOutDir, "${project.name}.elf")
         val mapFile = File(buildOutDir, "${project.name}.map")
