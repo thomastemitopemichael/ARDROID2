@@ -403,6 +403,9 @@ class ToolchainManager(
     }
 
     fun resolveFirstExecutable(candidates: List<String>, customToolchainDir: String = ""): File? {
+        if (candidates.any { it.startsWith("xtensa-") }) {
+            BundledToolchain.install(context)?.let { return File(it, "bin/xtensa-esp-elf-g++") }
+        }
         val searchDirs = buildSearchDirs(customToolchainDir)
         for (name in candidates) {
             findExecutableBinary(name, searchDirs)?.let { return it }
