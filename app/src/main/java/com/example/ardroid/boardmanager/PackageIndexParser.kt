@@ -16,7 +16,37 @@ data class ParsedPackageIndex(
     val tools: List<ToolchainInfo>,
 )
 
+/**
+ * Pins a platform to a major line (and optionally an exact release).
+ * The Espressif index lists 4.x first, but 4.x needs GCC 15 / IDF 6 and breaks many sketches,
+ * so esp32:esp32 is held on the 3.x line (exact pin preferred, otherwise highest stable 3.x).
+ */
+data class PlatformPolicy(val major: Int, val preferredVersion: String? = null)
+
 object PackageIndexParser {
+
+    val PLATFORM_POLICIES: Map<String, PlatformPolicy> = mapOf(
+        "esp32:esp32" to PlatformPolicy(major = 3, preferredVersion = "3.3.4"),
+    )
+
+    private fun isStable(version: String) = !version.contains('-') && !version.contains("rc", true) &&
+        !version.contains("alpha", true) && !version.contains("beta", true)
+
+    private fun majorOf(version: String): Int? =
+        version.split(Regex("[^0-9]+")).firstOrNull { it.isNotEmpty() }?.toIntOrNull()
+
+    /** Returns true if [candidate] should replace [existing] under the platform's policy. */
+    private fun shouldReplace(pkgId: String, candidate: String, existing: String?): Boolean {
+        val policy = PLATFORM_POLICIES[pkgId]
+        if (policy == null) return existing == null || compareVersions(candidate, existing) > 0
+        if (!isStable(candidate) || majorOf(candidate) != policy.major) return false
+        if (existing == null) return true
+        if (policy.preferredVersion != null) {
+            if (candidate == policy.preferredVersion) return true
+            if (existing == policy.preferredVersion) return false
+        }
+        return compareVersions(candidate, existing) > 0
+    }
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
@@ -26,6 +56,10 @@ object PackageIndexParser {
 
         val latestPlatforms = linkedMapOf<String, Pair<BoardPackageInfo, String>>()
         val parsedTools = linkedMapOf<String, ToolchainInfo>()
+        // Every tool release keyed "<packager>:<name>@<version>" so a pinned core can ask for its exact tools.
+        val toolsByVersion = linkedMapOf<String, ToolchainInfo>()
+        // Selected platform -> its toolsDependencies as (packager, name, version)
+        val platformDeps = linkedMapOf<String, List<Triple<String, String, String>>>()
 
         for (pkgElem in packagesArray) {
             val pkgObj = pkgElem as? JsonObject ?: continue
@@ -55,13 +89,17 @@ object PackageIndexParser {
                     }
 
                     val depsArr = plat["toolsDependencies"] as? JsonArray
+                    val depTriples = mutableListOf<Triple<String, String, String>>()
                     val reqTools = buildList {
                         if (depsArr != null) {
                             for (dElem in depsArr) {
                                 val dep = dElem as? JsonObject ?: continue
                                 val tName = dep.str("name", "")
                                 val tVer = dep.str("version", "")
-                                if (tName.isNotBlank()) add("$tName@$tVer")
+                                if (tName.isNotBlank()) {
+                                    add("$tName@$tVer")
+                                    depTriples.add(Triple(dep.str("packager", pkgName), tName, tVer))
+                                }
                             }
                         }
                     }
@@ -90,8 +128,9 @@ object PackageIndexParser {
                     )
 
                     val existing = latestPlatforms[pkgId]
-                    if (existing == null || compareVersions(version, existing.second) > 0) {
+                    if (shouldReplace(pkgId, version, existing?.second)) {
                         latestPlatforms[pkgId] = info to version
+                        platformDeps[pkgId] = depTriples.toList()
                     }
                 }
             }
@@ -130,6 +169,18 @@ object PackageIndexParser {
                     if (arm64HostUrl.isNotBlank()) {
                         val id = "$pkgName:$toolName"
                         val existing = parsedTools[id]
+                        val newInfo = ToolchainInfo(
+                            id = id,
+                            name = toolName,
+                            targetArch = hostLabel.ifEmpty { "aarch64-linux-gnu" },
+                            version = toolVersion,
+                            description = "Upstream tool from $pkgName index ($hostLabel)",
+                            binaries = inferBinariesForTool(toolName),
+                            downloadUrl = arm64HostUrl,
+                            sha256 = arm64Sha,
+                            sizeBytes = arm64Size,
+                        )
+                        toolsByVersion["$id@$toolVersion"] = newInfo
                         if (existing == null || compareVersions(toolVersion, existing.version) > 0) {
                             parsedTools[id] = ToolchainInfo(
                                 id = id,
@@ -145,6 +196,16 @@ object PackageIndexParser {
                         }
                     }
                 }
+            }
+        }
+
+        // A pinned platform must use the tool releases it declares, not the newest ones in the index
+        // (otherwise a 3.x core gets 4.x SDK libs / GCC 15 flags).
+        for ((pkgId, deps) in platformDeps) {
+            if (pkgId !in PLATFORM_POLICIES) continue
+            for ((packager, tName, tVer) in deps) {
+                val id = "$packager:$tName"
+                toolsByVersion["$id@$tVer"]?.let { parsedTools[id] = it }
             }
         }
 
