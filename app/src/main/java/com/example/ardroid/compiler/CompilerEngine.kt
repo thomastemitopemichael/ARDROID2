@@ -623,6 +623,8 @@ class CompilerEngine(
         }
     }
 
+    @Volatile private var xtensaDynConfigPath: String? = null
+
     private fun runProcessStreaming(
         command: List<String>,
         workDir: File,
@@ -638,6 +640,9 @@ class CompilerEngine(
                 command.firstOrNull { it.startsWith("-mdynconfig=") }?.let {
                     pb.environment()["XTENSA_GNU_CONFIG"] = it.substringAfter("=")
                 }
+            }
+            xtensaDynConfigPath?.let { path ->
+                if (command.any { it.startsWith("-mdynconfig=") }) pb.environment()["XTENSA_GNU_CONFIG"] = path
             }
             if (binDir != null) {
                 val rootDir = binDir.parentFile ?: binDir
@@ -931,7 +936,12 @@ class CompilerEngine(
             toolchainManager.resolveDynConfigPlugin(mcu, customToolchainDir, compilerExec.parentFile)
         } else null
         val dynConfigFlag = if (compilerExec.name.contains("xtensa-esp-elf", ignoreCase = true)) {
-            "-mdynconfig=${dynConfigFile?.absolutePath ?: "xtensa_${mcu}.so"}"
+            // Keep the flag literal ("xtensa_<mcu>.so"): GCC picks the esp32/esp32s2/esp32s3 multilib by matching
+            // this exact string, and an absolute path falls back to the big-endian base multilib (link error
+            // "compiled for a big endian system and target is little endian"). The real plugin path goes via
+            // XTENSA_GNU_CONFIG, which the compiler/linker driver honours before dlopen'ing the name.
+            xtensaDynConfigPath = dynConfigFile?.absolutePath
+            "-mdynconfig=xtensa_${mcu.lowercase()}.so"
         } else null
 
         // Preflight: the SDK flag files must match the compiler generation (core 3.x -> GCC 14, core 4.x -> GCC 15).
