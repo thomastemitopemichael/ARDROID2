@@ -69,15 +69,26 @@ class UsbSerialConnection(
             }
             UsbDriverKind.CH340 -> {
                 connection.controlTransfer(0x40, 0xA1, 0, 0, null, 0, 1000)
-                val factorOffset = when (baudRate) {
-                    9600 -> 0xB282 to 0x00
-                    57600 -> 0x9803 to 0x00
-                    115200 -> 0xCC03 to 0x00
-                    460800 -> 0xF303 to 0x00
-                    else -> 0xCC03 to 0x00
+                // CH340 divisor calculation (any baud rate). Bit 7 stops the chip holding back short packets.
+                var factor: Long
+                var divisor: Int
+                if (baudRate == 921600) {
+                    factor = 0xF300L
+                    divisor = 7
+                } else {
+                    factor = 1_532_620_800L / baudRate
+                    divisor = 3
+                    while (factor > 0xFFF0L && divisor > 0) {
+                        factor = factor shr 3
+                        divisor--
+                    }
+                    factor = 0x10000L - factor
                 }
-                connection.controlTransfer(0x40, 0x9A, 0x1312, factorOffset.first, null, 0, 1000)
-                connection.controlTransfer(0x40, 0x9A, 0x0F2C, factorOffset.second, null, 0, 1000)
+                divisor = divisor or 0x80
+                val high = (factor.toInt() and 0xFF00) or divisor
+                connection.controlTransfer(0x40, 0x9A, 0x1312, high, null, 0, 1000)
+                connection.controlTransfer(0x40, 0x9A, 0x0F2C, factor.toInt() and 0xFF, null, 0, 1000)
+                connection.controlTransfer(0x40, 0x9A, 0x2518, 0x00C3, null, 0, 1000) // 8N1, RX+TX on
             }
             else -> Unit
         }
@@ -102,7 +113,7 @@ class UsbSerialConnection(
                 connection.controlTransfer(0x40, 0x01, rtsVal, 0, null, 0, 500)
             }
             UsbDriverKind.CH340 -> {
-                val bits = (if (!dtr) 0x20 else 0) or (if (!rts) 0x40 else 0)
+                val bits = (if (dtr) 0x20 else 0) or (if (rts) 0x40 else 0)
                 connection.controlTransfer(0x40, 0xA4, bits.inv() and 0xFF, 0, null, 0, 500)
             }
             else -> Unit
@@ -222,6 +233,9 @@ class UsbSerialManager(private val context: Context) {
             _selectedDeviceId.value = list.firstOrNull()?.deviceId
         }
     }
+
+    fun isAttached(deviceName: String): Boolean =
+        usbManager?.deviceList?.containsKey(deviceName) == true
 
     fun selectDevice(deviceId: Int) {
         _selectedDeviceId.value = deviceId
