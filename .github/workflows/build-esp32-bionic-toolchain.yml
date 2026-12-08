@@ -54,10 +54,23 @@ jobs:
             chmod +x "$W/aarch64-linux-android-$name"
           }
           CLANG="$NDK_TOOLCHAIN/aarch64-linux-android${API}-clang"
-          wrap gcc "$CLANG"
-          wrap cc "$CLANG"
-          wrap g++ "$CLANG++"
-          wrap c++ "$CLANG++"
+          # GCC's Makefile runs "$CC -print-multi-os-directory"; clang rejects it
+          # (and the empty result can break multilib paths). Answer it ourselves.
+          wrapc() {
+            name="$1"; real="$2"
+            cat > "$W/aarch64-linux-android-$name" <<EOS
+          #!/bin/sh
+          for a in "\$@"; do
+            if [ "\$a" = "-print-multi-os-directory" ]; then echo .; exit 0; fi
+          done
+          exec $real "\$@"
+          EOS
+            chmod +x "$W/aarch64-linux-android-$name"
+          }
+          wrapc gcc "$CLANG"
+          wrapc cc "$CLANG"
+          wrapc g++ "$CLANG++"
+          wrapc c++ "$CLANG++"
           wrap as "$CLANG -c -x assembler"
           wrap ld "$NDK_TOOLCHAIN/ld.lld"
           for t in ar nm objcopy objdump ranlib readelf strip; do
@@ -157,9 +170,15 @@ jobs:
           CT_EXTRA_LDFLAGS_FOR_HOST="-pie -static-libstdc++ -Wl,-z,max-page-size=16384"
           # CT_STATIC_TOOLCHAIN is not set
           EOF
+          # GCC adds -fno-PIE to its own objects unless --enable-host-pie is given,
+          # which clashes with -pie in the host LDFLAGS (R_AARCH64_ABS64 ... recompile
+          # with -fPIC when linking gcov/cc1). Append to any existing extra config.
+          EXISTING="$(sed -n 's/^CT_CC_GCC_EXTRA_CONFIG_ARRAY="\(.*\)"$/\1/p' .config | tail -n 1)"
+          sed -i '/^CT_CC_GCC_EXTRA_CONFIG_ARRAY=/d' .config
+          echo "CT_CC_GCC_EXTRA_CONFIG_ARRAY=\"${EXISTING:+$EXISTING }--enable-host-pie\"" >> .config
           sed -i 's/^CT_LOG_PROGRESS_BAR=y/# CT_LOG_PROGRESS_BAR is not set/' .config
           /tmp/ctng/ct-ng olddefconfig
-          grep -i -E 'dynconfig|CANADIAN|STATIC_TOOLCHAIN|PROGRESS_BAR' .config || true
+          grep -i -E 'dynconfig|CANADIAN|STATIC_TOOLCHAIN|PROGRESS_BAR|GCC_EXTRA_CONFIG' .config || true
           # Diagnostics: where does the clang-only -Qunused-arguments come from?
           grep -n 'Qunused' .config || echo "(not in .config)"
           grep -rn 'Qunused-arguments' /tmp/ctng/scripts /tmp/ctng/config /tmp/ctng/samples 2>/dev/null | head -20 || true
