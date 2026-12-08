@@ -6,6 +6,8 @@ import com.example.ardroid.usb.UsbSerialManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,8 +68,10 @@ class SerialMonitorManager(
                             }
                         }
                     } else if (n < 0) {
-                        // Device disconnected or I/O error
-                        break
+                        // bulkTransfer also returns -1 on a quiet-line timeout,
+                        // so only stop if the board has really gone.
+                        if (!usbManager.isAttached(conn.device.deviceName)) break
+                        delay(10)
                     }
                 }
             } catch (t: Throwable) {
@@ -76,7 +80,8 @@ class SerialMonitorManager(
                 if (lineBuffer.isNotEmpty()) {
                     appendMessage(SerialMessage(System.currentTimeMillis(), lineBuffer.toString()))
                 }
-                disconnect()
+                // An old reader must not close a newer connection.
+                if (activeConnection === conn) disconnect()
             }
         }
     }
@@ -125,8 +130,6 @@ class SerialMonitorManager(
     }
 
     private fun appendMessage(msg: SerialMessage) {
-        val current = _messages.value
-        val trimmed = if (current.size >= 800) current.drop(current.size - 799) else current
-        _messages.value = trimmed + msg
+        _messages.update { it.takeLast(799) + msg }
     }
 }
