@@ -931,6 +931,30 @@ class CompilerEngine(
             "-mdynconfig=${dynConfigFile?.absolutePath ?: "xtensa_${mcu}.so"}"
         } else null
 
+        // Preflight: the SDK flag files must match the compiler generation (core 3.x -> GCC 14, core 4.x -> GCC 15).
+        run {
+            val versionOut = StringBuilder()
+            runProcessStreaming(listOf(compilerExec.absolutePath, "--version"), compilerExec.parentFile ?: buildOutDir) { versionOut.appendLine(it) }
+            val gccMajor = Regex("""(\d+)\.\d+\.\d+""").find(versionOut.toString())?.groupValues?.get(1)?.toIntOrNull()
+            val gcc15Flags = listOf("c_flags", "cpp_flags", "S_flags").mapNotNull { File(sdkDir, "flags/$it").takeIf { f -> f.isFile } }
+                .flatMap { f -> listOf("-fzero-init-padding-bits", "-fno-malloc-dce").filter { f.readText().contains(it) } }
+                .distinct()
+            if (gccMajor != null && gccMajor < 15 && gcc15Flags.isNotEmpty()) {
+                emit("[ERROR] SDK libs need GCC 15 (flags: ${gcc15Flags.joinToString()}) but the compiler is GCC $gccMajor.")
+                emit("[ACTION] Remove the esp32 core and install esp32 3.x (3.3.4) in Boards Manager, or use a GCC 15 toolchain.")
+                diagnostics.add(
+                    DiagnosticItem(
+                        file = project.activeFileRelativePath,
+                        line = 1,
+                        column = 1,
+                        severity = DiagnosticSeverity.ERROR,
+                        message = "ESP32 core/toolchain mismatch: SDK needs GCC 15, compiler is GCC $gccMajor",
+                    )
+                )
+                return false
+            }
+        }
+
         val extraBoardDefines = buildList {
             add("-DF_CPU=${board.cpuFreqMhz}000000L")
             add("-DARDUINO=10819")
