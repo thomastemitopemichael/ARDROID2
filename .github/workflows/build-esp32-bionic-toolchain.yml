@@ -112,6 +112,23 @@ jobs:
               /tmp/ctng-build/xtensa-dynconfig
           fi
           ls -la /tmp/ctng-build/xtensa-dynconfig
+          # The dynconfig Makefile builds xtensa_<chip>.so from the overlay
+          # configs in CT_XTENSA_DYNCONFIG_CONF_DIR (= $CT_TOP_DIR/overlays).
+          if [ ! -d /tmp/ctng-build/overlays ]; then
+            git clone --depth 1 https://github.com/espressif/xtensa-overlays.git \
+              /tmp/ctng-build/overlays
+          fi
+          echo "=== dynconfig Makefile / README ==="
+          cat /tmp/ctng-build/xtensa-dynconfig/Makefile
+          cat /tmp/ctng-build/xtensa-dynconfig/README
+          echo "=== overlays tree ==="
+          ls -la /tmp/ctng-build/overlays
+          find /tmp/ctng-build/overlays -maxdepth 2 -not -path '*/.git*' | head -60
+          # Fail fast (seconds, not 6 minutes): do what the real build will do.
+          make -C /tmp/ctng-build/xtensa-dynconfig clean
+          make -C /tmp/ctng-build/xtensa-dynconfig CC=gcc CONF_DIR=/tmp/ctng-build/overlays
+          ls -la /tmp/ctng-build/xtensa-dynconfig/*.so
+          make -C /tmp/ctng-build/xtensa-dynconfig clean
           /tmp/ctng/ct-ng xtensa-esp-elf
           # Dynamic Bionic PIE (-fPIE -pie -static-libstdc++): required so GCC can dlopen(xtensa_esp32s3.so)
           # while remaining a self-contained Android Bionic executable needing only libc.so/libm.so/libdl.so.
