@@ -110,6 +110,7 @@ import com.example.ardroid.core.model.ProjectFileItem
 import com.example.ardroid.core.model.UsbDeviceEntry
 import com.example.ardroid.editor.CodeEditorEngine
 import com.example.ardroid.boardmanager.BoardOptionsState
+import com.example.ardroid.uploader.UploadUiState
 import com.example.ardroid.editor.EditorKey
 import com.example.ardroid.editor.EditorKeyEngine
 import com.example.ardroid.editor.EditorTab
@@ -155,6 +156,11 @@ fun EditorScreen(
     onOpenBoardOptions: () -> Unit = {},
     onDismissBoardOptions: () -> Unit = {},
     onSaveBoardOptions: (Map<String, String>) -> Unit = {},
+    uploadUi: UploadUiState? = null,
+    onDismissUpload: () -> Unit = {},
+    onRefreshUsb: () -> Unit = {},
+    onSelectUsb: (Int) -> Unit = {},
+    onRequestUsbPermission: (Int) -> Unit = {},
 ) {
     if (project == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -172,6 +178,7 @@ fun EditorScreen(
     var showExplorerSheet by remember { mutableStateOf(false) }
     var showConsoleSheet by remember { mutableStateOf(false) }
     var consoleExpanded by remember { mutableStateOf(false) }
+    var showUsbDialog by remember { mutableStateOf(false) }
 
     // Floating code keyboard
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
@@ -249,10 +256,11 @@ fun EditorScreen(
 
                     // USB Status Pill
                     AssistChip(
-                        onClick = {},
+                        onClick = { showUsbDialog = true },
+                        modifier = Modifier.testTag("usb_chip"),
                         label = {
                             Text(
-                                connectedUsb?.let { "${it.driverKind.label}: ${it.productName}" } ?: "No USB",
+                                connectedUsb?.let { "${it.driverKind.label}: ${it.productName}" } ?: "No USB - tap to connect",
                                 maxLines = 1,
                             )
                         },
@@ -299,6 +307,8 @@ fun EditorScreen(
                                 activeBoard?.family == PlatformFamily.RP_PICO2
                             if (isPico) {
                                 picoTreeLauncher.launch(null)
+                            } else if (connectedUsb == null) {
+                                showUsbDialog = true
                             } else {
                                 onUpload(null)
                             }
@@ -505,6 +515,19 @@ fun EditorScreen(
             }
         }
     }
+
+    if (showUsbDialog) {
+        UsbDevicesDialog(
+            devices = usbDevices,
+            selectedDeviceId = selectedUsbDeviceId,
+            onSelect = onSelectUsb,
+            onRequestPermission = onRequestUsbPermission,
+            onRefresh = onRefreshUsb,
+            onDismiss = { showUsbDialog = false },
+        )
+    }
+
+    uploadUi?.let { st -> UploadProgressDialog(state = st, onDismiss = onDismissUpload) }
 
     boardOptions?.let { opts ->
         BoardOptionsDialog(state = opts, onDismiss = onDismissBoardOptions, onSave = onSaveBoardOptions)
