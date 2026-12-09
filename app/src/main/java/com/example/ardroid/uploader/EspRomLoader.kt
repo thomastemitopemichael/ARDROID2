@@ -2,6 +2,8 @@ package com.example.ardroid.uploader
 
 import com.example.ardroid.usb.UsbSerialConnection
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.zip.Deflater
 
 /**
  * Minimal esptool-style client for the ESP32-family ROM serial bootloader (SLIP framed).
@@ -165,16 +167,20 @@ class EspRomLoader(
     fun connect(totalTimeoutMs: Int = 20_000): Boolean {
         val deadline = System.currentTimeMillis() + totalTimeoutMs
         var attempt = 0
+        log("Connecting ...")
         while (System.currentTimeMillis() < deadline) {
             attempt++
             when {
                 attempt <= 4 -> {
-                    log("Resetting the board into download mode (attempt $attempt)...")
+                    log("Hard resetting via RTS pin ...")
                     enterDownloadMode()
                 }
                 attempt == 5 -> log("Auto-reset did not work. Hold the BOOT button now, tap EN/RESET, keep holding BOOT for 2 s...")
             }
-            if (trySync()) return true
+            if (trySync()) {
+                log("Reset done")
+                return true
+            }
         }
         return false
     }
@@ -194,6 +200,124 @@ class EspRomLoader(
 
     fun spiAttach() {
         command(0x0D, ByteArray(8), 0, 1000) // ROM defaults; not fatal if it is not answered
+    }
+
+    /** Reads a 32-bit register through the ROM loader, or null if it does not answer. */
+    fun readReg(address: Int): Int? {
+        val d = ByteArray(4)
+        putU32(d, 0, address)
+        return command(0x0A, d, 0, 1000)?.value
+    }
+
+    /** Crystal frequency in MHz (ESP32 only, measured from the UART divider); null if unknown. */
+    fun crystalMhz(): Int? {
+        if (!mcu.equals("esp32", ignoreCase = true)) return null
+        val v = readReg(0x3FF40014) ?: return null
+        val div = v and 0xFFFFF
+        if (div == 0) return null
+        val est = 115200.0 * div / 1_000_000.0
+        return if (est > 33) 40 else 26
+    }
+
+    /**
+     * Writes [data] as zlib-compressed blocks, like esptool does (much faster than plain writes).
+     * Returns the compressed size, or null if the ROM refuses compressed mode (then use [flash]).
+     * [onBlock] gets (blockIndexAboutToBeSent, blocksTotal, compressedSize).
+     */
+    fun flashCompressed(data: ByteArray, offset: Int, onBlock: (Int, Int, Int) -> Unit): Int? {
+        val blockSize = 0x400
+        val padded = if (data.size % 4 == 0) data else data.copyOf(data.size + (4 - data.size % 4)).also {
+            for (i in data.size until it.size) it[i] = 0xFF.toByte()
+        }
+        val deflater = Deflater(Deflater.BEST_COMPRESSION)
+        val comp: ByteArray
+        try {
+            deflater.setInput(padded)
+            deflater.finish()
+            val out = ByteArrayOutputStream(padded.size / 2 + 64)
+            val buf = ByteArray(8192)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(buf)
+                out.write(buf, 0, n)
+            }
+            comp = out.toByteArray()
+        } finally {
+            deflater.end()
+        }
+        val blocks = (comp.size + blockSize - 1) / blockSize
+        val eraseBlocks = (padded.size + blockSize - 1) / blockSize
+        val base = ByteArray(16)
+        putU32(base, 0, eraseBlocks * blockSize)
+        putU32(base, 4, blocks)
+        putU32(base, 8, blockSize)
+        putU32(base, 12, offset)
+        val beginTimeout = maxOf(3000L, 30_000L * padded.size / 1_000_000L).toInt()
+        val forms = if (mcu.equals("esp32", ignoreCase = true)) listOf(base) else listOf(base + ByteArray(4), base)
+        var begun = false
+        for (form in forms) {
+            val r = command(0x10, form, 0, beginTimeout) ?: continue
+            if (statusError(r) == null) { begun = true; break }
+        }
+        if (!begun) return null
+
+        for (seq in 0 until blocks) {
+            onBlock(seq, blocks, comp.size)
+            val start = seq * blockSize
+            val len = minOf(blockSize, comp.size - start)
+            val payload = ByteArray(16 + len)
+            putU32(payload, 0, len)
+            putU32(payload, 4, seq)
+            var checksum = 0xEF
+            for (i in 0 until len) {
+                val b = comp[start + i]
+                payload[16 + i] = b
+                checksum = checksum xor (b.toInt() and 0xFF)
+            }
+            val timeout = if (seq == blocks - 1) maxOf(3000L, 40_000L * padded.size / 1_000_000L).toInt() else 3000
+            val r = command(0x11, payload, checksum, timeout)
+            if (r == null || statusError(r) != null) {
+                throw RomException(
+                    "Writing compressed block ${seq + 1}/$blocks at 0x${offset.toString(16)} failed. " +
+                        "Try a lower upload speed or a different USB cable."
+                )
+            }
+        }
+        return comp.size
+    }
+
+    /** Tells the ROM how big the flash chip is (esptool does this before writing). Not fatal if unanswered. */
+    fun setFlashParams(totalSizeBytes: Int) {
+        val d = ByteArray(24)
+        putU32(d, 0, 0)                // flash id
+        putU32(d, 4, totalSizeBytes)   // total size
+        putU32(d, 8, 0x10000)          // block size
+        putU32(d, 12, 0x1000)          // sector size
+        putU32(d, 16, 0x100)           // page size
+        putU32(d, 20, 0xFFFF)          // status mask
+        command(0x0B, d, 0, 1000)
+    }
+
+    enum class VerifyResult { OK, MISMATCH, UNSUPPORTED }
+
+    /** Asks the ROM for the MD5 of the flash range that was just written and compares it with [data]. */
+    fun verify(data: ByteArray, offset: Int): VerifyResult {
+        val padded = if (data.size % 4 == 0) data else data.copyOf(data.size + (4 - data.size % 4)).also {
+            for (i in data.size until it.size) it[i] = 0xFF.toByte()
+        }
+        val local = MessageDigest.getInstance("MD5").digest(padded).joinToString("") { "%02x".format(it) }
+        val req = ByteArray(16)
+        putU32(req, 0, offset)
+        putU32(req, 4, padded.size)
+        val timeout = maxOf(5000L, 20_000L * padded.size / 1_000_000L).toInt()
+        val r = command(0x13, req, 0, timeout) ?: return VerifyResult.UNSUPPORTED
+        val d = r.data
+        var remote: String? = null
+        for (trailer in intArrayOf(4, 2)) {
+            if (d.size - trailer == 32) { remote = String(d, 0, 32, Charsets.US_ASCII).lowercase(); break }
+            if (d.size - trailer == 16) { remote = d.copyOf(16).joinToString("") { "%02x".format(it) }; break }
+        }
+        if (remote == null) return VerifyResult.UNSUPPORTED
+        return if (remote == local) VerifyResult.OK else VerifyResult.MISMATCH
     }
 
     private fun flashBegin(size: Int, offset: Int, blockSize: Int) {

@@ -22,6 +22,28 @@ data class UploadResult(
     val bytesWritten: Int = 0,
 )
 
+/**
+ * ArduinoDroid/esptool-style progress: reports 0 %, 8 %, 16 % ... 96 %, 100 % instead of a continuous stream.
+ */
+private class StepReporter(private val step: Int = 8) {
+    private var next = 0
+
+    /** Percent to show for this progress, or null while still inside the current step. */
+    fun report(done: Long, total: Long): Int? {
+        if (total <= 0) return null
+        if (done >= total) {
+            if (next > 100) return null
+            next = 101
+            return 100
+        }
+        val pct = (done * 100 / total).toInt()
+        if (pct < next) return null
+        val p = (pct / step) * step
+        next = p + step
+        return p
+    }
+}
+
 class FirmwareUploader(
     private val context: Context,
     private val usbManager: UsbSerialManager,
@@ -204,6 +226,8 @@ class FirmwareUploader(
 
         val pageSize = 128
         var addr = 0
+        val stepper = StepReporter()
+        stepper.report(0, flashBytes.size.toLong())?.let { emit("Flashing AVR: $it %", 0.25f) }
         while (addr < flashBytes.size) {
             val wordAddr = addr / 2
             val lo = (wordAddr and 0xFF).toByte()
@@ -231,7 +255,7 @@ class FirmwareUploader(
 
             addr += chunkLen
             val pct = 0.25f + (addr.toFloat() / flashBytes.size.toFloat()) * 0.70f
-            emit("Flashing AVR: $addr / ${flashBytes.size} bytes", pct)
+            stepper.report(addr.toLong(), flashBytes.size.toLong())?.let { emit("Flashing AVR: $it %", pct) }
         }
 
         // Leave progmode (0x51 0x20)
@@ -376,26 +400,75 @@ class FirmwareUploader(
         flashBaud: Int?,
         emit: (String, Float?) -> Unit,
     ): UploadResult {
-        val images = mutableListOf<FlashImage>()
-        fun addFile(label: String, offset: Int, f: File?) {
-            if (f != null && f.isFile && f.length() > 0) images.add(FlashImage(label, offset, f.readBytes()))
-        }
         val mcu = board.mcu.lowercase()
-        addFile("bootloader", bootloaderOffset(mcu), artifacts.firstOrNull { it.format == "BOOTLOADER" }?.let { File(it.absolutePath) })
-        addFile("partition table", 0x8000, artifacts.firstOrNull { it.format == "PARTITIONS" }?.let { File(it.absolutePath) })
-        addFile("boot_app0", 0xE000, File(appFile.parentFile, "boot_app0.bin"))
-        addFile("application", 0x10000, appFile)
-        if (images.none { it.name == "application" }) {
-            return UploadResult(false, "The application image ${appFile.name} is empty. Build the project again.", "")
-        }
-
         val log = StringBuilder()
         fun record(msg: String, p: Float? = null) {
             if (msg.isNotBlank()) log.appendLine(msg)
             emit(msg, p)
         }
+        fun fail(msg: String): UploadResult {
+            record(msg)
+            return UploadResult(false, msg, log.toString())
+        }
+        fun readOpt(f: File?): ByteArray? = f?.takeIf { it.isFile && it.length() > 0 }?.readBytes()
+
+        val bootBytes = readOpt(artifacts.firstOrNull { it.format == "BOOTLOADER" }?.let { File(it.absolutePath) })
+        val partBytes = readOpt(artifacts.firstOrNull { it.format == "PARTITIONS" }?.let { File(it.absolutePath) })
+        val bootApp0Bytes = readOpt(File(appFile.parentFile, "boot_app0.bin"))
+        val appBytes = readOpt(appFile)
+            ?: return UploadResult(false, "The application image ${appFile.name} is empty. Build the project again.", "")
+
+        // ---- Pre-flight: never write an image set that cannot boot ----
+        val chipId = EspImageValidator.chipIdForMcu(mcu)
+        EspImageValidator.checkImage(appBytes, chipId)?.let {
+            return fail("The application image is not valid: $it. Build the project again.")
+        }
+        if (bootBytes != null) {
+            EspImageValidator.checkImage(bootBytes, chipId)?.let {
+                return fail("The bootloader image is not valid: $it. Build the project again.")
+            }
+        }
+
+        val flashLimit = EspImageValidator.flashSizeBytes(bootBytes ?: appBytes)
+        var appOffset = 0x10000
+        var otaDataOffset = 0xE000
+        if (partBytes != null) {
+            val table = EspImageValidator.parsePartitionTable(partBytes)
+            table.error?.let { return fail("The partition table is not valid: $it.") }
+            val apps = table.entries.filter { it.type == 0 }
+            val firstApp = apps.filter { it.subtype == 0x00 }.minByOrNull { it.offset }
+                ?: apps.filter { it.subtype == 0x10 }.minByOrNull { it.offset }
+                ?: apps.minByOrNull { it.offset }
+                ?: return fail("The partition table has no app partition, so nothing could start.")
+            appOffset = firstApp.offset.toInt()
+            if (appBytes.size > firstApp.size) {
+                return fail(
+                    "The firmware (${appBytes.size / 1024} KB) is bigger than the app partition " +
+                        "(${firstApp.size / 1024} KB). Choose a partition scheme with a larger app in Board options."
+                )
+            }
+            table.entries.firstOrNull { it.type == 1 && it.subtype == 0x00 }?.let { otaDataOffset = it.offset.toInt() }
+            if (flashLimit != null) {
+                val over = table.entries.firstOrNull { (it.type == 0 || it.type == 1) && it.offset + it.size > flashLimit }
+                if (over != null) {
+                    return fail(
+                        "Partition '${over.name}' ends at 0x${(over.offset + over.size).toString(16)}, beyond the " +
+                            "${flashLimit shr 20} MB of flash this build was made for. Set Flash size and Partition scheme " +
+                            "in Board options to match your chip, then build again."
+                    )
+                }
+            }
+        } else {
+            record("Note: no partition table in the build output; the application is written at 0x10000 only.")
+        }
+
+        val images = mutableListOf<FlashImage>()
+        if (bootBytes != null) images.add(FlashImage("bootloader", bootloaderOffset(mcu), bootBytes))
+        if (partBytes != null) images.add(FlashImage("partition table", 0x8000, partBytes))
+        if (bootApp0Bytes != null) images.add(FlashImage("boot_app0", otaDataOffset, bootApp0Bytes))
+        images.add(FlashImage("application", appOffset, appBytes))
         if (images.size < 4) {
-            record("Note: only ${images.joinToString { it.name }} found in the build output.", null)
+            record("Note: only ${images.joinToString { it.name }} found in the build output.")
         }
 
         val conn = usbManager.openConnection(deviceId, 115200).getOrElse {
@@ -403,7 +476,7 @@ class FirmwareUploader(
         }
         val loader = EspRomLoader(conn, mcu) { record(it) }
         try {
-            record("Connecting to ${board.name}...", 0.03f)
+            record("Using lowered baud rate: 115200", 0.02f)
             if (!loader.connect()) {
                 return UploadResult(
                     false,
@@ -412,29 +485,67 @@ class FirmwareUploader(
                     log.toString(),
                 )
             }
-            record("Connected to the ESP32 ROM bootloader", 0.12f)
+            record("Connected", 0.12f)
+            loader.crystalMhz()?.let { record("MCU frequency is $it Mhz") }
             loader.spiAttach()
+            val flashBytes = flashLimit ?: (board.flashKb.toLong() * 1024L)
+            if (flashBytes in 1..0x7FFFFFFFL) loader.setFlashParams(flashBytes.toInt())
             if (flashBaud != null && flashBaud > 115200 && !loader.isNativeUsb) {
-                record("Switching the link to $flashBaud baud...", 0.13f)
+                record("Changing baud rate to $flashBaud", 0.13f)
                 loader.changeBaud(flashBaud)
             }
 
             val total = images.sumOf { it.data.size }.coerceAtLeast(1)
             var done = 0
+            var verifiedAll = true
             for (img in images) {
-                record("Writing ${img.name}: ${img.data.size} bytes at 0x${img.offset.toString(16)}", 0.15f + 0.80f * done / total)
-                loader.flash(img.data, img.offset) { block, blocks ->
-                    if (block % 8 == 0 || block == blocks) {
-                        val pct = 0.15f + 0.80f * (done + img.data.size.toLong() * block / blocks).toFloat() / total
-                        emit("", pct)
+                val startPct = 0.15f + 0.80f * done / total
+                record("Writing at 0x%08x ... (0 %%)".format(img.offset), startPct)
+                val compSize = loader.flashCompressed(img.data, img.offset) { seq, blocks, comp ->
+                    // esptool style: one progress line per 16 KB of compressed data
+                    if (seq > 0 && seq % 16 == 0) {
+                        val pct = (seq.toLong() * 0x400 * 100 / comp).toInt().coerceAtMost(99)
+                        val overall = 0.15f + 0.80f * (done + img.data.size.toLong() * seq / blocks).toFloat() / total
+                        record("Writing at 0x%08x ... (%d %%)".format(img.offset + seq * 0x400, pct), overall)
+                    }
+                }
+                if (compSize != null) {
+                    record("Wrote ${img.data.size} bytes ($compSize compressed) at 0x%08x".format(img.offset))
+                } else {
+                    // The ROM refused compressed mode: plain (uncompressed) writes instead
+                    val stepper = StepReporter()
+                    loader.flash(img.data, img.offset) { block, blocks ->
+                        stepper.report(block.toLong(), blocks.toLong())?.let { p ->
+                            if (p in 1..99) {
+                                val overall = 0.15f + 0.80f * (done + img.data.size.toLong() * block / blocks).toFloat() / total
+                                record("Writing at 0x%08x ... (%d %%)".format(img.offset + minOf(block * 0x400, img.data.size), p), overall)
+                            }
+                        }
+                    }
+                    record("Wrote ${img.data.size} bytes at 0x%08x".format(img.offset))
+                }
+                record("Leaving ...")
+                when (loader.verify(img.data, img.offset)) {
+                    EspRomLoader.VerifyResult.OK -> record("Hash of data verified.")
+                    EspRomLoader.VerifyResult.UNSUPPORTED -> {
+                        verifiedAll = false
+                        record("Hash of data could not be checked (the chip's ROM did not answer).")
+                    }
+                    EspRomLoader.VerifyResult.MISMATCH -> {
+                        record("Hash of data verification FAILED.")
+                        throw EspRomLoader.RomException(
+                            "Verification failed for ${img.name} at 0x${img.offset.toString(16)}: the flash does not hold what was sent. " +
+                                "Try a lower upload speed or a different USB cable."
+                        )
                     }
                 }
                 done += img.data.size
             }
-            loader.flashEnd()
+            record("Hard resetting via RTS pin ...")
             loader.hardReset()
             record("Upload complete. The board is restarting and runs the new firmware.", 1.0f)
-            return UploadResult(true, "Uploaded $total bytes (${images.joinToString { it.name }})", log.toString(), total)
+            val note = if (verifiedAll) ", verified" else ""
+            return UploadResult(true, "Uploaded $total bytes (${images.joinToString { it.name }}$note)", log.toString(), total)
         } catch (e: EspRomLoader.RomException) {
             record(e.message ?: "Upload failed")
             return UploadResult(false, e.message ?: "Upload failed", log.toString())
