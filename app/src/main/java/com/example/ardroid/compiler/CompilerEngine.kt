@@ -89,7 +89,12 @@ class CompilerEngine(
             currentCoroutineContext().ensureActive()
 
             // Step 1: Collect source files
-            val allFiles = projectRoot.walkTopDown().filter { it.isFile }.toList()
+            // Skip VCS/IDE/test folders so imported repositories don't pull in unrelated sources.
+            val skipDirNames = setOf(".git", ".github", ".pio", ".vscode", ".idea", "node_modules", "examples", "example", "test", "tests", "docs", "doc")
+            val allFiles = projectRoot.walkTopDown()
+                .onEnter { d -> d == projectRoot || d.name !in skipDirNames }
+                .filter { it.isFile }
+                .toList()
             val inoFiles = allFiles.filter { it.extension.equals("ino", true) }
                 .sortedWith(compareBy<File> { !it.name.equals("${project.name}.ino", true) }.thenBy { it.name })
             val cFiles = allFiles.filter { it.extension.equals("c", true) }
@@ -112,50 +117,71 @@ class CompilerEngine(
                 preprocessedPath = outCpp.absolutePath
                 emit("[PREPROC] Generated ${outCpp.name} (${preprocessed.length} bytes)")
 
-                // Extract #include <...> names
-                Regex("""#include\s*[<"]([^>"]+)[>"]""").findAll(combined).forEach { m ->
-                    detectedIncludes.add(m.groupValues[1])
-                }
-            } else {
-                (cFiles + cppFiles + headerFiles).forEach { f ->
-                    Regex("""#include\s*[<"]([^>"]+)[>"]""").findAll(f.readText()).forEach { m ->
-                        detectedIncludes.add(m.groupValues[1])
-                    }
-                }
             }
 
-            // Step 3: Resolve installed libraries
+            // Scan every project source (not only the .ino files) so includes inside src/*.cpp and headers are found too.
+            val includeRegex = Regex("""^\s*#\s*include\s*[<"]([^>"]+)[>"]""", RegexOption.MULTILINE)
+            (inoFiles + cFiles + cppFiles + headerFiles).forEach { f ->
+                includeRegex.findAll(f.readText()).forEach { m -> detectedIncludes.add(m.groupValues[1]) }
+            }
+
+            // Step 3: Resolve libraries: the project's own headers, libraries bundled with the board core
+            // (WiFi, Wire, SPI, ...), and installed libraries, following includes transitively.
             val installedLibs = installedLibraryDao.getAll()
             val libIncludeDirs = mutableListOf<File>()
             val matchedLibRoots = linkedSetOf<File>()
-            val standardHeaders = setOf(
-                "Arduino.h", "stdio.h", "stdint.h", "stdbool.h", "stdlib.h", "string.h", "math.h",
-                "pico/stdlib.h", "freertos/FreeRTOS.h", "freertos/task.h", "esp_chip_info.h",
-                "Wire.h", "SPI.h", "WiFi.h", "EEPROM.h",
-            )
-            val projectHeaderNames = headerFiles.map { it.name }.toSet()
 
-            for (inc in detectedIncludes) {
-                if (inc in projectHeaderNames || inc in standardHeaders) continue
-                val matchedLib = installedLibs.firstOrNull { lib ->
-                    val libRoot = File(lib.installPath)
-                    val srcDir = File(libRoot, "src").takeIf { it.isDirectory } ?: libRoot
-                    File(srcDir, inc).exists() || File(libRoot, inc).exists()
+            // Folders holding the project's own headers, so #include "x.h" works from any source file (src/, include/, ...).
+            val projectIncludeDirs = linkedSetOf<File>().apply {
+                add(projectRoot)
+                for (n in listOf("src", "include", "inc")) File(projectRoot, n).takeIf { it.isDirectory }?.let { add(it) }
+                headerFiles.forEach { h -> h.parentFile?.let { add(it) } }
+            }
+            projectIncludeDirs.filter { it != projectRoot }.forEach { libIncludeDirs.add(it) }
+
+            val platformLibsDir = boardRepository.findInstalledPlatformTxt(board.packageId)?.parentFile?.let { File(it, "libraries") }
+            val coreLibRoots = platformLibsDir?.listFiles { f -> f.isDirectory }?.sortedBy { it.name } ?: emptyList()
+
+            fun libSrcDir(root: File): File = File(root, "src").takeIf { it.isDirectory } ?: root
+            fun libProvides(root: File, inc: String): Boolean =
+                File(libSrcDir(root), inc).isFile || File(root, inc).isFile || File(root, "utility/$inc").isFile
+            fun scanLibIncludes(root: File): Set<String> {
+                val out = linkedSetOf<String>()
+                libSrcDir(root).walkTopDown()
+                    .onEnter { d -> d.name != "examples" }
+                    .filter { it.isFile && it.extension.lowercase() in setOf("h", "hpp", "c", "cpp", "cxx") && it.length() < 400_000 }
+                    .take(400)
+                    .forEach { f -> includeRegex.findAll(f.readText()).forEach { m -> out.add(m.groupValues[1]) } }
+                return out
+            }
+
+            val pendingIncludes = detectedIncludes.toMutableList()
+            val seenIncludes = hashSetOf<String>()
+            var pendingIdx = 0
+            while (pendingIdx < pendingIncludes.size) {
+                val inc = pendingIncludes[pendingIdx++]
+                if (!seenIncludes.add(inc)) continue
+                if (projectIncludeDirs.any { File(it, inc).isFile }) continue
+                val coreLib = coreLibRoots.firstOrNull { libProvides(it, inc) }
+                val installed = if (coreLib == null) installedLibs.firstOrNull { libProvides(File(it.installPath), inc) } else null
+                val libRoot = coreLib ?: installed?.let { File(it.installPath) } ?: continue
+                if (!matchedLibRoots.add(libRoot)) continue
+                val srcDir = libSrcDir(libRoot)
+                if (libIncludeDirs.none { it.absolutePath == srcDir.absolutePath }) libIncludeDirs.add(srcDir)
+                File(libRoot, "utility").takeIf { it.isDirectory && !File(libRoot, "src").isDirectory }?.let { u ->
+                    if (libIncludeDirs.none { it.absolutePath == u.absolutePath }) libIncludeDirs.add(u)
                 }
-                if (matchedLib != null) {
-                    val libRoot = File(matchedLib.installPath)
-                    val srcDir = File(libRoot, "src").takeIf { it.isDirectory } ?: libRoot
-                    if (libIncludeDirs.none { it.absolutePath == srcDir.absolutePath }) {
-                        libIncludeDirs.add(srcDir)
-                    }
-                    matchedLibRoots.add(libRoot)
-                    val archs = matchedLib.architectures.split(',').map { it.trim().lowercase() }
+                if (coreLib != null) {
+                    emit("[LIB] Resolved <$inc> -> ${libRoot.name} (bundled with the board core)")
+                } else if (installed != null) {
+                    val archs = installed.architectures.split(',').map { it.trim().lowercase() }
                     if (archs.isNotEmpty() && !archs.contains("*") && !archs.contains(board.architecture.lowercase())) {
-                        emit("[WARN] Library '${matchedLib.name}' declares architectures ${matchedLib.architectures}, may be incompatible with ${board.architecture}")
+                        emit("[WARN] Library '${installed.name}' declares architectures ${installed.architectures}, may be incompatible with ${board.architecture}")
                     } else {
-                        emit("[LIB] Resolved <$inc> -> ${matchedLib.name} v${matchedLib.version}")
+                        emit("[LIB] Resolved <$inc> -> ${installed.name} v${installed.version}")
                     }
                 }
+                pendingIncludes.addAll(scanLibIncludes(libRoot))
             }
 
             // Step 4: Check board package core & platform.txt
@@ -931,6 +957,7 @@ class CompilerEngine(
         boardRepository.findEsp32BootApp0(board)?.let { bootApp0 ->
             val dest = File(buildOutDir, "boot_app0.bin")
             bootApp0.copyTo(dest, overwrite = true)
+            emit("[PART] Copied boot_app0.bin (${dest.length()} bytes)")
         }
 
         // Resolve sibling compiler tools
@@ -1212,6 +1239,7 @@ class CompilerEngine(
                 "${imgRes.segmentCount} segments, entry=0x${imgRes.entryPoint.toString(16)}, " +
                 "flash=${imgRes.flashBytes}B, staticRAM=${imgRes.ramBytes}B)"
         )
+        emit("[SIZE] Sketch uses ${imgRes.flashBytes} bytes, global variables use ${imgRes.ramBytes} bytes")
         artifacts.add(
             BuildArtifact(
                 fileName = binFile.name,
