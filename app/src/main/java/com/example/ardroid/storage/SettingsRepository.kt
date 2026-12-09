@@ -22,6 +22,7 @@ data class IdeSettings(
     val showLineNumbers: Boolean = true,
     val autoSave: Boolean = true,
     val autoIndent: Boolean = true,
+    val showCompileStages: Boolean = true,
     val serialBaudRate: Int = 115200,
     val serialFontSizeSp: Int = 13,
     val serialShowTimestamps: Boolean = true,
@@ -42,6 +43,7 @@ class SettingsRepository(private val context: Context) {
         val LINE_NUMBERS = booleanPreferencesKey("show_line_numbers")
         val AUTO_SAVE = booleanPreferencesKey("auto_save")
         val AUTO_INDENT = booleanPreferencesKey("auto_indent")
+        val SHOW_COMPILE_STAGES = booleanPreferencesKey("show_compile_stages")
         val SERIAL_BAUD = intPreferencesKey("serial_baud")
         val SERIAL_FONT_SIZE = intPreferencesKey("serial_font_size")
         val SERIAL_TIMESTAMPS = booleanPreferencesKey("serial_timestamps")
@@ -63,6 +65,7 @@ class SettingsRepository(private val context: Context) {
             showLineNumbers = prefs[Keys.LINE_NUMBERS] ?: true,
             autoSave = prefs[Keys.AUTO_SAVE] ?: true,
             autoIndent = prefs[Keys.AUTO_INDENT] ?: true,
+            showCompileStages = prefs[Keys.SHOW_COMPILE_STAGES] ?: true,
             serialBaudRate = prefs[Keys.SERIAL_BAUD] ?: 115200,
             serialFontSizeSp = prefs[Keys.SERIAL_FONT_SIZE] ?: 13,
             serialShowTimestamps = prefs[Keys.SERIAL_TIMESTAMPS] ?: true,
@@ -96,6 +99,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAutoIndent(enabled: Boolean) {
         context.ardroidPrefs.edit { it[Keys.AUTO_INDENT] = enabled }
+    }
+
+    suspend fun setShowCompileStages(enabled: Boolean) {
+        context.ardroidPrefs.edit { it[Keys.SHOW_COMPILE_STAGES] = enabled }
     }
 
     suspend fun setSerialBaudRate(baud: Int) {
