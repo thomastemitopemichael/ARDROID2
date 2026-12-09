@@ -42,6 +42,8 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
@@ -72,14 +74,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -98,14 +109,20 @@ import com.example.ardroid.core.model.PlatformFamily
 import com.example.ardroid.core.model.ProjectFileItem
 import com.example.ardroid.core.model.UsbDeviceEntry
 import com.example.ardroid.editor.CodeEditorEngine
+import com.example.ardroid.boardmanager.BoardOptionsState
+import com.example.ardroid.editor.EditorKey
+import com.example.ardroid.editor.EditorKeyEngine
 import com.example.ardroid.editor.EditorTab
+import com.example.ardroid.editor.KeyAction
+import com.example.ardroid.editor.KeyCommand
 import com.example.ardroid.storage.IdeSettings
 import com.example.ardroid.storage.ProjectEntity
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.SyntaxColorsDark
 import com.example.ui.theme.SyntaxColorsLight
+import kotlinx.coroutines.awaitCancellation
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun EditorScreen(
     project: ProjectEntity?,
@@ -134,6 +151,10 @@ fun EditorScreen(
     onStopBuild: () -> Unit,
     onUpload: (Uri?) -> Unit,
     onToggleFold: (Int) -> Unit,
+    boardOptions: BoardOptionsState? = null,
+    onOpenBoardOptions: () -> Unit = {},
+    onDismissBoardOptions: () -> Unit = {},
+    onSaveBoardOptions: (Map<String, String>) -> Unit = {},
 ) {
     if (project == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -151,6 +172,14 @@ fun EditorScreen(
     var showExplorerSheet by remember { mutableStateOf(false) }
     var showConsoleSheet by remember { mutableStateOf(false) }
     var consoleExpanded by remember { mutableStateOf(false) }
+
+    // Floating code keyboard
+    var showKeyboard by rememberSaveable { mutableStateOf(false) }
+    var hideSystemKeyboard by rememberSaveable { mutableStateOf(false) }
+    val keyQueue = remember { mutableStateListOf<KeyCommand>() }
+    var keySeq by remember { mutableStateOf(0L) }
+    val systemKeyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(consoleExpanded, showKeyboard, activeTabPath) { keyQueue.clear() }
     var showNewFileDialog by remember { mutableStateOf<Boolean?>(null) } // true=dir, false=file
 
     val picoTreeLauncher = rememberLauncherForActivityResult(
@@ -159,6 +188,7 @@ fun EditorScreen(
         onUpload(treeUri)
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
         // Top IDE Toolbar
         Surface(
@@ -207,6 +237,14 @@ fun EditorScreen(
                                 )
                             }
                         }
+                    }
+
+                    // Board options: PSRAM, flash size, partition scheme, CPU frequency, ...
+                    IconButton(
+                        onClick = onOpenBoardOptions,
+                        modifier = Modifier.testTag("board_options_button"),
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = "Board options")
                     }
 
                     // USB Status Pill
@@ -284,6 +322,16 @@ fun EditorScreen(
                     }
                     IconButton(onClick = { showSearchBar = !showSearchBar }) {
                         Icon(Icons.Default.FindReplace, contentDescription = "Search and Replace")
+                    }
+                    IconButton(
+                        onClick = { showKeyboard = !showKeyboard },
+                        modifier = Modifier.testTag("toggle_floating_keyboard"),
+                    ) {
+                        Icon(
+                            Icons.Default.Keyboard,
+                            contentDescription = "Floating code keyboard",
+                            tint = if (showKeyboard) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
 
@@ -383,6 +431,10 @@ fun EditorScreen(
                                     settings = settings,
                                     onUpdateCode = onUpdateCode,
                                     onToggleFold = onToggleFold,
+                                    keyQueue = keyQueue,
+                                    suppressSystemKeyboard = showKeyboard && hideSystemKeyboard,
+                                    onUndo = onUndo,
+                                    onRedo = onRedo,
                                 )
                             }
                             HorizontalDivider()
@@ -413,6 +465,10 @@ fun EditorScreen(
                             settings = settings,
                             onUpdateCode = onUpdateCode,
                             onToggleFold = onToggleFold,
+                            keyQueue = keyQueue,
+                            suppressSystemKeyboard = showKeyboard && hideSystemKeyboard,
+                            onUndo = onUndo,
+                            onRedo = onRedo,
                         )
                     }
                     Surface(
@@ -448,6 +504,26 @@ fun EditorScreen(
                 }
             }
         }
+    }
+
+    boardOptions?.let { opts ->
+        BoardOptionsDialog(state = opts, onDismiss = onDismissBoardOptions, onSave = onSaveBoardOptions)
+    }
+
+    if (showKeyboard) {
+        FloatingKeyboard(
+            onKey = { key, extend ->
+                keySeq += 1
+                keyQueue.add(KeyCommand(keySeq, key, extend))
+            },
+            systemKeyboardHidden = hideSystemKeyboard,
+            onToggleSystemKeyboard = {
+                hideSystemKeyboard = !hideSystemKeyboard
+                if (hideSystemKeyboard) systemKeyboard?.hide()
+            },
+            onClose = { showKeyboard = false },
+        )
+    }
     }
 
     if (showExplorerSheet) {
@@ -520,11 +596,16 @@ fun EditorScreen(
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 private fun CodeEditorPane(
     tab: EditorTab?,
     settings: IdeSettings,
     onUpdateCode: (String, Int) -> Unit,
     onToggleFold: (Int) -> Unit,
+    keyQueue: SnapshotStateList<KeyCommand>? = null,
+    suppressSystemKeyboard: Boolean = false,
+    onUndo: () -> Unit = {},
+    onRedo: () -> Unit = {},
 ) {
     if (tab == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -557,6 +638,45 @@ private fun CodeEditorPane(
 
     var textFieldValue by remember(tab.relativePath, tab.content) {
         mutableStateOf(TextFieldValue(tab.content, TextRange(tab.cursorOffset.coerceIn(0, tab.content.length))))
+    }
+
+    val clipboard = LocalClipboardManager.current
+    val focusRequester = remember { FocusRequester() }
+
+    // Apply queued floating-keyboard presses, in order.
+    LaunchedEffect(keyQueue?.size) {
+        val queue = keyQueue ?: return@LaunchedEffect
+        while (queue.isNotEmpty()) {
+            val cmd = queue.removeAt(0)
+            val key = cmd.key
+            val current = textFieldValue
+            var next: androidx.compose.ui.text.input.TextFieldValue? = null
+            if (key is EditorKey.Act) {
+                when (key.action) {
+                    KeyAction.Undo -> { onUndo(); continue }
+                    KeyAction.Redo -> { onRedo(); continue }
+                    KeyAction.Copy -> {
+                        clipboard.setText(AnnotatedString(EditorKeyEngine.copyText(current)))
+                        continue
+                    }
+                    KeyAction.Cut -> {
+                        clipboard.setText(AnnotatedString(EditorKeyEngine.copyText(current)))
+                        next = EditorKeyEngine.cut(current)
+                    }
+                    KeyAction.Paste -> {
+                        val clip = clipboard.getText()?.text
+                        if (clip.isNullOrEmpty()) continue
+                        next = EditorKeyEngine.paste(current, clip)
+                    }
+                    else -> {}
+                }
+            }
+            val result = next ?: EditorKeyEngine.apply(current, key, cmd.extendSelection, settings.tabSize, 12)
+            textFieldValue = result
+            onUpdateCode(result.text, result.selection.end)
+            // With the system keyboard hidden nothing else gives the field focus, so the caret would vanish.
+            if (suppressSystemKeyboard) runCatching { focusRequester.requestFocus() }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(editorBg)) {
@@ -651,24 +771,36 @@ private fun CodeEditorPane(
                     .horizontalScroll(scrollH)
                     .padding(10.dp),
             ) {
-                BasicTextField(
-                    value = textFieldValue,
-                    onValueChange = { nextVal ->
-                        textFieldValue = nextVal
-                        onUpdateCode(nextVal.text, nextVal.selection.start)
-                    },
-                    textStyle = TextStyle(
-                        fontFamily = MonoFontFamily,
-                        fontSize = fontSize,
-                        lineHeight = lineHeight,
-                        color = plainColor,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    visualTransformation = visualTransformation,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("code_editor_textfield"),
-                )
+                val editorField: @Composable () -> Unit = {
+                    BasicTextField(
+                        value = textFieldValue,
+                        onValueChange = { nextVal ->
+                            textFieldValue = nextVal
+                            onUpdateCode(nextVal.text, nextVal.selection.start)
+                        },
+                        textStyle = TextStyle(
+                            fontFamily = MonoFontFamily,
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            color = plainColor,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        visualTransformation = visualTransformation,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .testTag("code_editor_textfield"),
+                    )
+                }
+                if (suppressSystemKeyboard) {
+                    // Swallow the platform text-input session: the floating keyboard types instead of the system IME.
+                    InterceptPlatformTextInput(
+                        interceptor = PlatformTextInputInterceptor { _, _ -> awaitCancellation() },
+                        content = editorField,
+                    )
+                } else {
+                    editorField()
+                }
             }
         }
     }
