@@ -3,10 +3,12 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unistd.h>
@@ -26,7 +28,9 @@ enum class TokKind {
     Amp, Pipe, Caret, Tilde, Bang,
     Eq, EqEq, BangEq, Lt, Le, Gt, Ge,
     AmpAmp, PipePipe, PlusPlus, MinusMinus,
-    Shl, Shr
+    Shl, Shr,
+    Question, Colon,
+    PlusEq, MinusEq, StarEq, SlashEq, PercentEq, AmpEq, PipeEq, CaretEq, ShlEq, ShrEq
 };
 
 struct Token {
@@ -210,6 +214,19 @@ static std::string preprocessAndLex(
             }
 
             std::string two = (i + 1 < n) ? lineStr.substr(i, 2) : "";
+            if (i + 3 <= n) {
+                std::string three = lineStr.substr(i, 3);
+                if (three == "<<=") { tokens.push_back({TokKind::ShlEq, three, 0, lineNo, col}); i += 3; continue; }
+                if (three == ">>=") { tokens.push_back({TokKind::ShrEq, three, 0, lineNo, col}); i += 3; continue; }
+            }
+            if (two == "+=") { tokens.push_back({TokKind::PlusEq, two, 0, lineNo, col}); i += 2; continue; }
+            if (two == "-=") { tokens.push_back({TokKind::MinusEq, two, 0, lineNo, col}); i += 2; continue; }
+            if (two == "*=") { tokens.push_back({TokKind::StarEq, two, 0, lineNo, col}); i += 2; continue; }
+            if (two == "/=") { tokens.push_back({TokKind::SlashEq, two, 0, lineNo, col}); i += 2; continue; }
+            if (two == "%=") { tokens.push_back({TokKind::PercentEq, two, 0, lineNo, col}); i += 2; continue; }
+            if (two == "&=") { tokens.push_back({TokKind::AmpEq, two, 0, lineNo, col}); i += 2; continue; }
+            if (two == "|=") { tokens.push_back({TokKind::PipeEq, two, 0, lineNo, col}); i += 2; continue; }
+            if (two == "^=") { tokens.push_back({TokKind::CaretEq, two, 0, lineNo, col}); i += 2; continue; }
             if (two == "==") { tokens.push_back({TokKind::EqEq, two, 0, lineNo, col}); i += 2; continue; }
             if (two == "!=") { tokens.push_back({TokKind::BangEq, two, 0, lineNo, col}); i += 2; continue; }
             if (two == "<=") { tokens.push_back({TokKind::Le, two, 0, lineNo, col}); i += 2; continue; }
@@ -245,6 +262,8 @@ static std::string preprocessAndLex(
                 case '=': singleKind = TokKind::Eq; break;
                 case '<': singleKind = TokKind::Lt; break;
                 case '>': singleKind = TokKind::Gt; break;
+                case '?': singleKind = TokKind::Question; break;
+                case ':': singleKind = TokKind::Colon; break;
                 default:
                     diags.push_back({fileName, lineNo, col, "error", std::string("Unexpected character '") + c + "'"});
                     break;
@@ -264,7 +283,7 @@ static std::string preprocessAndLex(
 // -----------------------------------------------------------------------------
 
 struct Expr {
-    enum class Kind { Num, Var, StringLit, Call, Unary, Binary };
+    enum class Kind { Num, Var, StringLit, Call, Unary, Binary, Ternary };
     Kind kind = Kind::Num;
     long long numVal = 0;
     std::string name;
@@ -274,7 +293,7 @@ struct Expr {
 };
 
 struct Stmt {
-    enum class Kind { Empty, Block, VarDecl, Assign, ExprStmt, If, While, For, Return };
+    enum class Kind { Empty, Block, VarDecl, Assign, ExprStmt, If, While, For, Return, DoWhile, Switch, Break, Continue, Case, Default };
     Kind kind = Kind::Empty;
     int line = 1;
     int col = 1;
@@ -476,6 +495,48 @@ private:
             else s.body.push_back(parseStmt());
             return s;
         }
+        if (peek().kind == TokKind::Ident && peek().text == "do") {
+            Stmt s; s.kind = Stmt::Kind::DoWhile; s.line = peek().line; advance();
+            if (peek().kind == TokKind::LBrace) { advance(); s.body = parseBlockBody(); }
+            else s.body.push_back(parseStmt());
+            if (peek().kind == TokKind::Ident && peek().text == "while") advance();
+            else err(peek(), "Expected 'while' after 'do' body");
+            expect(TokKind::LParen, "Expected '(' after 'while'");
+            s.expr = parseExpr();
+            expect(TokKind::RParen, "Expected ')' after 'while' condition");
+            expect(TokKind::Semi, "Expected ';' after do-while");
+            return s;
+        }
+        if (peek().kind == TokKind::Ident && peek().text == "switch") {
+            Stmt s; s.kind = Stmt::Kind::Switch; s.line = peek().line; advance();
+            expect(TokKind::LParen, "Expected '(' after 'switch'");
+            s.expr = parseExpr();
+            expect(TokKind::RParen, "Expected ')' after 'switch' value");
+            expect(TokKind::LBrace, "Expected '{' after switch");
+            s.body = parseBlockBody();
+            return s;
+        }
+        if (peek().kind == TokKind::Ident && peek().text == "case") {
+            Stmt s; s.kind = Stmt::Kind::Case; s.line = peek().line; advance();
+            s.expr = parseLogicalOr();
+            expect(TokKind::Colon, "Expected ':' after case label");
+            return s;
+        }
+        if (peek().kind == TokKind::Ident && peek().text == "default") {
+            Stmt s; s.kind = Stmt::Kind::Default; s.line = peek().line; advance();
+            expect(TokKind::Colon, "Expected ':' after 'default'");
+            return s;
+        }
+        if (peek().kind == TokKind::Ident && peek().text == "break") {
+            Stmt s; s.kind = Stmt::Kind::Break; s.line = peek().line; s.col = peek().col; advance();
+            expect(TokKind::Semi, "Expected ';' after 'break'");
+            return s;
+        }
+        if (peek().kind == TokKind::Ident && peek().text == "continue") {
+            Stmt s; s.kind = Stmt::Kind::Continue; s.line = peek().line; s.col = peek().col; advance();
+            expect(TokKind::Semi, "Expected ';' after 'continue'");
+            return s;
+        }
         if (peek().kind == TokKind::Ident && peek().text == "return") {
             Stmt s; s.kind = Stmt::Kind::Return; s.line = peek().line; advance();
             if (peek().kind != TokKind::Semi) s.expr = parseExpr();
@@ -530,6 +591,47 @@ private:
             if (expectSemi) expect(TokKind::Semi, "Expected ';'");
             return s;
         }
+        {
+            auto compoundOp = [](TokKind k) -> const char* {
+                switch (k) {
+                    case TokKind::PlusEq: return "+";
+                    case TokKind::MinusEq: return "-";
+                    case TokKind::StarEq: return "*";
+                    case TokKind::SlashEq: return "/";
+                    case TokKind::PercentEq: return "%";
+                    case TokKind::AmpEq: return "&";
+                    case TokKind::PipeEq: return "|";
+                    case TokKind::CaretEq: return "^";
+                    case TokKind::ShlEq: return "<<";
+                    case TokKind::ShrEq: return ">>";
+                    default: return nullptr;
+                }
+            };
+            if (peek().kind == TokKind::Ident && compoundOp(peek(1).kind) != nullptr) {
+                Token nm = advance();
+                const char* op = compoundOp(advance().kind);
+                Stmt cs;
+                cs.kind = Stmt::Kind::Assign;
+                cs.line = nm.line; cs.col = nm.col; cs.varName = nm.text;
+                Expr rhs = parseExpr();
+                Expr lhs{Expr::Kind::Var, 0, nm.text, "", {}, {}};
+                cs.expr = {Expr::Kind::Binary, 0, "", op, {}, {lhs, rhs}};
+                if (expectSemi) expect(TokKind::Semi, "Expected ';' after assignment");
+                return cs;
+            }
+            if ((peek().kind == TokKind::PlusPlus || peek().kind == TokKind::MinusMinus) && peek(1).kind == TokKind::Ident) {
+                Token op = advance();
+                Token nm = advance();
+                Stmt ps;
+                ps.kind = Stmt::Kind::Assign;
+                ps.line = nm.line; ps.col = nm.col; ps.varName = nm.text;
+                Expr lhs{Expr::Kind::Var, 0, nm.text, "", {}, {}};
+                Expr one{Expr::Kind::Num, 1, "", "", {}, {}};
+                ps.expr = {Expr::Kind::Binary, 0, "", (op.kind == TokKind::PlusPlus) ? "+" : "-", {}, {lhs, one}};
+                if (expectSemi) expect(TokKind::Semi, "Expected ';'");
+                return ps;
+            }
+        }
         Stmt s;
         s.kind = Stmt::Kind::ExprStmt;
         s.line = peek().line; s.col = peek().col;
@@ -538,7 +640,24 @@ private:
         return s;
     }
 
-    Expr parseExpr() { return parseLogicalOr(); }
+    Expr parseExpr() { return parseTernary(); }
+
+    Expr parseTernary() {
+        Expr cond = parseLogicalOr();
+        if (peek().kind == TokKind::Question) {
+            advance();
+            Expr a = parseExpr();
+            expect(TokKind::Colon, "Expected ':' in conditional expression");
+            Expr b = parseTernary();
+            Expr t;
+            t.kind = Expr::Kind::Ternary;
+            t.children.push_back(std::move(cond));
+            t.children.push_back(std::move(a));
+            t.children.push_back(std::move(b));
+            return t;
+        }
+        return cond;
+    }
 
     Expr parseLogicalOr() {
         Expr left = parseLogicalAnd();
@@ -632,6 +751,30 @@ private:
         return left;
     }
     Expr parseUnary() {
+        // C-style cast such as (uint8_t)x or (int)(a + b): types are all 16-bit here, so just skip it.
+        if (peek().kind == TokKind::LParen && peek(1).kind == TokKind::Ident &&
+            (isTypeKeyword(peek(1).text) || isQualifierOrModifier(peek(1).text))) {
+            size_t k = 1;
+            bool isUnsigned = false, isChar = false, isByte = false;
+            while (peek(k).kind == TokKind::Ident && (isTypeKeyword(peek(k).text) || isQualifierOrModifier(peek(k).text))) {
+                const std::string& tn = peek(k).text;
+                if (tn == "unsigned") isUnsigned = true;
+                if (tn == "char") isChar = true;
+                if (tn == "uint8_t" || tn == "byte") isByte = true;
+                ++k;
+            }
+            while (peek(k).kind == TokKind::Star) ++k;
+            if (peek(k).kind == TokKind::RParen) {
+                bool mask8 = isByte || (isUnsigned && isChar);
+                pos_ = std::min(pos_ + k + 1, toks_.size() - 1);
+                Expr inner = parseUnary();
+                if (mask8) {
+                    Expr ff{Expr::Kind::Num, 255, "", "", {}, {}};
+                    return {Expr::Kind::Binary, 0, "", "&", {}, {inner, ff}};
+                }
+                return inner;
+            }
+        }
         if (peek().kind == TokKind::Minus || peek().kind == TokKind::Bang || peek().kind == TokKind::Tilde) {
             std::string op = advance().text;
             Expr e = parseUnary();
@@ -642,7 +785,9 @@ private:
     Expr parsePrimary() {
         if (peek().kind == TokKind::Number) {
             Token t = advance();
-            return {Expr::Kind::Num, t.numVal, "", "", {}, {}};
+            Expr numExpr{Expr::Kind::Num, t.numVal, "", "", {}, {}};
+            if (t.text == "'c'") numExpr.name = "char";
+            return numExpr;
         }
         if (peek().kind == TokKind::StringLit) {
             Token t = advance();
@@ -764,11 +909,12 @@ struct AvrTarget {
     uint16_t ramStart = 0x0100;
     uint16_t ramEnd = 0x08FF;
     size_t vectorCount = 26;
+    size_t t0Vec = 14; // TIMER0_COMPA vector index (used for millis())
 };
 
 static AvrTarget getAvrTarget(const std::string& mcu) {
-    if (mcu == "atmega2560") return {"atmega2560", 16000000u, 0x0200, 0x21FF, 57};
-    if (mcu == "atmega32u4") return {"atmega32u4", 16000000u, 0x0100, 0x0AFF, 43};
+    if (mcu == "atmega2560") return {"atmega2560", 16000000u, 0x0200, 0x21FF, 57, 21};
+    if (mcu == "atmega32u4") return {"atmega32u4", 16000000u, 0x0100, 0x0AFF, 43, 21};
     return {"atmega328p", 16000000u, 0x0100, 0x08FF, 26};
 }
 
@@ -786,10 +932,37 @@ public:
             words_[i * 2 + 1] = 0x0000;
         }
 
+        analyze(prog);
+
         // Start of .text after vector table
         uint16_t resetStart = static_cast<uint16_t>(words_.size());
         words_[0] = 0x940C;
         words_[1] = resetStart;
+
+        // Runtime helpers come first; execution jumps over them to the real reset code.
+        size_t startJmp = emitJmp();
+        delayMsAddr_ = pc();
+        emitDelayMsSubroutine(tgt_.fCpu);
+        txAddr_ = pc();
+        emitSerialTxSubroutine();
+        mulAddr_ = pc();
+        emitMulSubroutine();
+        divAddr_ = pc();
+        emitDivSubroutine();
+        shlAddr_ = pc();
+        emitShiftSubroutine(true);
+        shrAddr_ = pc();
+        emitShiftSubroutine(false);
+        printAddr_ = pc();
+        emitPrintI16Subroutine();
+        if (usesMillis_) {
+            millisVar_ = allocVar("__millis");
+            uint16_t isrAddr = pc();
+            emitMillisIsr();
+            words_[tgt_.t0Vec * 2] = 0x940C;
+            words_[tgt_.t0Vec * 2 + 1] = isrAddr;
+        }
+        patchJmp(startJmp, pc());
 
         // __reset: CLI, init SREG=0, SPH/SPL=RAMEND
         emit(0x94F8); // CLI
@@ -800,6 +973,20 @@ public:
         emit(ldi(16, static_cast<uint8_t>((tgt_.ramEnd >> 8) & 0xFF)));
         emit(outw(0x3E, 16)); // OUT SPH, r16
 
+        if (usesMillis_) {
+            // Timer0 CTC at 1 kHz -> TIMER0_COMPA ISR increments the millisecond counter
+            uint32_t ocr = tgt_.fCpu / 64u / 1000u;
+            ocr = ocr > 0 ? ocr - 1 : 0;
+            if (ocr > 255) ocr = 255;
+            emit(ldi(16, 0x02)); emit(sts(0x0044, 16));                       // TCCR0A = WGM01
+            emit(ldi(16, 0x03)); emit(sts(0x0045, 16));                       // TCCR0B = clk/64
+            emit(ldi(16, static_cast<uint8_t>(ocr))); emit(sts(0x0047, 16));  // OCR0A
+            emit(ldi(16, 0x02)); emit(sts(0x006E, 16));                       // TIMSK0 = OCIE0A
+            emit(ldi(16, 0));
+            emit(sts(millisVar_, 16));
+            emit(sts(static_cast<uint16_t>(millisVar_ + 1), 16));
+        }
+
         // Initialize globals into SRAM starting at ramStart
         for (const auto& g : prog.globals) {
             uint16_t addr = allocVar(g.varName);
@@ -807,6 +994,7 @@ public:
             emit(sts(addr, 24));
             emit(sts(static_cast<uint16_t>(addr + 1), 25));
         }
+        if (usesMillis_) emit(0x9478); // SEI
 
         const FuncDecl* setupFn = findFunc(prog, "setup");
         const FuncDecl* loopFn = findFunc(prog, "loop");
@@ -816,48 +1004,58 @@ public:
             return false;
         }
 
-        // Jump over helper subroutines if we call them, or emit main flow then subroutines
-        size_t setupCallPatch = emitPlaceholder();
-        size_t loopCallPatch = emitPlaceholder();
-        uint16_t loopJumpWord = static_cast<uint16_t>(loopCallPatch);
-        emit(rjmp(static_cast<int>(loopJumpWord) - static_cast<int>(words_.size() + 1)));
+        // call setup(); L: call loop(); jmp L
+        emit(0x940E);
+        size_t setupCallIdx = emitPlaceholder();
+        emit(0x940E);
+        size_t loopCallIdx = emitPlaceholder();
+        emit(0x940C);
+        emit(static_cast<uint16_t>(loopCallIdx - 1));
 
-        // Emit __delay_ms(r25:r24 ms): real ATmega 16 MHz 1 ms inner loop
-        uint16_t delayMsAddr = pc();
-        emitDelayMsSubroutine(tgt_.fCpu);
-
-        // Emit __serial_init / __serial_tx subroutines (UART0 at 0xC0..0xC6)
-        uint16_t serialInitAddr = pc();
-        emitSerialInitSubroutine(tgt_.fCpu);
-        uint16_t serialTxAddr = pc();
-        emitSerialTxSubroutine();
-        uint16_t serialPrintlnAddr = pc();
-        emitSerialPrintlnSubroutine(serialTxAddr);
-
-        // User helper functions first
+        // User helper functions
         for (const auto& fn : prog.functions) {
             if (fn.name == "setup" || fn.name == "loop") continue;
             funcAddrs_[fn.name] = pc();
-            for (const auto& s : fn.body) emitStmt(s, delayMsAddr, serialInitAddr, serialTxAddr, serialPrintlnAddr);
+            curFn_ = fn.name;
+            loops_.clear();
+            for (const auto& st : fn.body) emitStmt(st);
             emit(0x9508); // RET
         }
 
         uint16_t setupAddr = pc();
+        funcAddrs_["setup"] = setupAddr;
+        curFn_ = "setup";
+        loops_.clear();
         if (setupFn) {
-            for (const auto& s : setupFn->body) emitStmt(s, delayMsAddr, serialInitAddr, serialTxAddr, serialPrintlnAddr);
-        } else if (mainFn) {
-            // If user wrote pure C main(), setup = NOP and loop = main() body
+            for (const auto& st : setupFn->body) emitStmt(st);
         }
         emit(0x9508); // RET
 
         uint16_t loopAddr = pc();
+        funcAddrs_["loop"] = loopAddr;
+        curFn_ = "loop";
+        loops_.clear();
         if (loopFn) {
-            for (const auto& s : loopFn->body) emitStmt(s, delayMsAddr, serialInitAddr, serialTxAddr, serialPrintlnAddr);
+            for (const auto& st : loopFn->body) emitStmt(st);
         }
         emit(0x9508); // RET
+        curFn_.clear();
 
-        words_[setupCallPatch] = rcall(static_cast<int>(setupAddr) - static_cast<int>(setupCallPatch + 1));
-        words_[loopCallPatch] = rcall(static_cast<int>(loopAddr) - static_cast<int>(loopCallPatch + 1));
+        // Calls to functions that were defined later in the file
+        for (const auto& pendingCall : pendingCalls_) {
+            auto it = funcAddrs_.find(pendingCall.second);
+            if (it == funcAddrs_.end()) {
+                diags_.push_back({file_, 1, 1, "error", "Undefined function '" + pendingCall.second + "'"});
+            } else {
+                words_[pendingCall.first] = it->second;
+            }
+        }
+        words_[setupCallIdx] = setupAddr;
+        words_[loopCallIdx] = loopAddr;
+
+        if (nextRamOffset_ + 64 > tgt_.ramEnd) {
+            diags_.push_back({file_, 1, 1, "error", "Program uses too much RAM for " + tgt_.mcu});
+        }
 
         outDataBytes = nextRamOffset_ - tgt_.ramStart;
         outBin.reserve(words_.size() * 2 + rodata_.size());
@@ -877,6 +1075,123 @@ private:
     std::map<std::string, uint16_t> vars_;
     std::map<std::string, uint16_t> funcAddrs_;
     uint16_t nextRamOffset_ = tgt_.ramStart;
+
+    struct LoopCtx {
+        bool isSwitch = false;
+        std::vector<size_t> breaks;
+        std::vector<size_t> continues;
+    };
+    std::vector<LoopCtx> loops_;
+    std::string curFn_;
+    std::map<std::string, const FuncDecl*> funcDecls_;
+    std::map<std::string, long long> constVars_;
+    std::vector<std::pair<size_t, std::string>> pendingCalls_;
+    uint16_t delayMsAddr_ = 0, txAddr_ = 0, mulAddr_ = 0, divAddr_ = 0, shlAddr_ = 0, shrAddr_ = 0, printAddr_ = 0;
+    uint16_t millisVar_ = 0;
+    bool usesMillis_ = false;
+
+    // Absolute JMP/CALL (2 words) so control flow works across the whole flash, not just +-2K words.
+    size_t emitJmp() { emit(0x940C); return emitPlaceholder(); }
+    void patchJmp(size_t idx, uint16_t target) { words_[idx] = target; }
+    size_t emitJmpIfZero() { emit(orw(24, 25)); emit(brne(2)); return emitJmp(); }
+    size_t emitJmpIfNonZero() { emit(orw(24, 25)); emit(breq(2)); return emitJmp(); }
+    void emitCallTo(uint16_t target) { emit(0x940E); emit(target); }
+
+    static uint16_t movr(int rd, int rr) {
+        return static_cast<uint16_t>(0x2C00 | ((rr & 0x10) << 5) | ((rd & 0x1F) << 4) | (rr & 0x0F));
+    }
+    static uint16_t incr(int rd) { return static_cast<uint16_t>(0x9403 | ((rd & 0x1F) << 4)); }
+    static uint16_t decr(int rd) { return static_cast<uint16_t>(0x940A | ((rd & 0x1F) << 4)); }
+    static uint16_t lsrr(int rd) { return static_cast<uint16_t>(0x9406 | ((rd & 0x1F) << 4)); }
+    static uint16_t rorr(int rd) { return static_cast<uint16_t>(0x9407 | ((rd & 0x1F) << 4)); }
+    static uint16_t brcc(int rel) { return static_cast<uint16_t>(0xF400 | ((rel & 0x7F) << 3)); }
+    static uint16_t brcs(int rel) { return static_cast<uint16_t>(0xF000 | ((rel & 0x7F) << 3)); }
+    static uint16_t brlt(int rel) { return static_cast<uint16_t>(0xF004 | ((rel & 0x7F) << 3)); }
+    static uint16_t brge(int rel) { return static_cast<uint16_t>(0xF404 | ((rel & 0x7F) << 3)); }
+
+    void emitMulSubroutine() {
+        // r23:r22 * r25:r24 -> r25:r24 (low 16 bits)
+        emit(eorw(20, 20)); emit(eorw(21, 21)); emit(ldi(18, 16));
+        uint16_t loop = pc();
+        emit(lsrr(25)); emit(rorr(24));
+        size_t brNc = emitPlaceholder();
+        emit(addw(20, 22)); emit(adcw(21, 23));
+        uint16_t skip = pc();
+        emit(addw(22, 22)); emit(adcw(23, 23));
+        emit(decr(18));
+        emit(brne(static_cast<int>(loop) - static_cast<int>(pc() + 1)));
+        emit(movr(24, 20)); emit(movr(25, 21));
+        emit(0x9508);
+        words_[brNc] = brcc(static_cast<int>(skip) - static_cast<int>(brNc + 1));
+    }
+
+    void emitDivSubroutine() {
+        // unsigned r23:r22 / r25:r24 -> quotient r23:r22, remainder r19:r18 (divide by zero gives 0xFFFF)
+        emit(eorw(18, 18)); emit(eorw(19, 19)); emit(ldi(17, 16));
+        uint16_t loop = pc();
+        emit(addw(22, 22)); emit(adcw(23, 23)); emit(adcw(18, 18)); emit(adcw(19, 19));
+        emit(cpw(18, 24)); emit(cpcw(19, 25));
+        size_t brLo = emitPlaceholder();
+        emit(subw(18, 24)); emit(sbcw(19, 25));
+        emit(incr(22));
+        uint16_t skip = pc();
+        emit(decr(17));
+        emit(brne(static_cast<int>(loop) - static_cast<int>(pc() + 1)));
+        emit(0x9508);
+        words_[brLo] = brcs(static_cast<int>(skip) - static_cast<int>(brLo + 1));
+    }
+
+    void emitShiftSubroutine(bool left) {
+        // r23:r22 shifted by the count in r24 -> r25:r24
+        uint16_t loop = pc();
+        emit(andw(24, 24));
+        size_t brDone = emitPlaceholder();
+        if (left) { emit(addw(22, 22)); emit(adcw(23, 23)); }
+        else { emit(lsrr(23)); emit(rorr(22)); }
+        emit(decr(24));
+        emit(rjmp(static_cast<int>(loop) - static_cast<int>(pc() + 1)));
+        uint16_t done = pc();
+        emit(movr(24, 22)); emit(movr(25, 23));
+        emit(0x9508);
+        words_[brDone] = breq(static_cast<int>(done) - static_cast<int>(brDone + 1));
+    }
+
+    void emitPrintI16Subroutine() {
+        // Prints the signed 16-bit value in r25:r24 as decimal text
+        emit(sbrs(25, 7));
+        size_t rjPos = emitPlaceholder();
+        emit(push(24)); emit(push(25));
+        emit(ldi(24, '-'));
+        emitCallTo(txAddr_);
+        emit(pop(25)); emit(pop(24));
+        emit(0x9590); emit(0x9580); emit(0x9601); // negate
+        uint16_t pos = pc();
+        words_[rjPos] = rjmp(static_cast<int>(pos) - static_cast<int>(rjPos + 1));
+        emit(ldi(20, 0));
+        uint16_t l1 = pc();
+        emit(movr(22, 24)); emit(movr(23, 25));
+        emit(ldi(24, 10)); emit(ldi(25, 0));
+        emitCallTo(divAddr_);
+        emit(push(18)); emit(incr(20));
+        emit(movr(24, 22)); emit(movr(25, 23));
+        emit(movr(16, 24)); emit(orw(16, 25));
+        emit(brne(static_cast<int>(l1) - static_cast<int>(pc() + 1)));
+        uint16_t l2 = pc();
+        emit(pop(24)); emit(ldi(16, '0')); emit(addw(24, 16));
+        emitCallTo(txAddr_);
+        emit(decr(20));
+        emit(brne(static_cast<int>(l2) - static_cast<int>(pc() + 1)));
+        emit(0x9508);
+    }
+
+    void emitMillisIsr() {
+        emit(push(24)); emit(inw(24, 0x3F)); emit(push(24)); emit(push(25));
+        emit(lds(24, millisVar_)); emit(lds(25, static_cast<uint16_t>(millisVar_ + 1)));
+        emit(0x9601); // ADIW r24, 1
+        emit(sts(millisVar_, 24)); emit(sts(static_cast<uint16_t>(millisVar_ + 1), 25));
+        emit(pop(25)); emit(pop(24)); emit(outw(0x3F, 24)); emit(pop(24));
+        emit(0x9518); // RETI
+    }
 
     uint16_t pc() const { return static_cast<uint16_t>(words_.size()); }
     void emit(uint16_t w) { words_.push_back(w); }
@@ -1033,8 +1348,109 @@ private:
         emit(ldi(regHi, static_cast<uint8_t>((val >> 8) & 0xFF)));
     }
 
-    // Evaluates expression leaving 16-bit result in r25:r24
-    void emitExpr(const Expr& e, uint16_t delayMsAddr = 0, uint16_t serInit = 0, uint16_t serTx = 0, uint16_t serLn = 0) {
+    // ---------------------------------------------------------------------
+    // Program analysis (const globals, millis() usage, function table)
+    // ---------------------------------------------------------------------
+    static void walkExpr(const Expr& e, const std::function<void(const Expr&)>& fn) {
+        fn(e);
+        for (const auto& a : e.args) walkExpr(a, fn);
+        for (const auto& c : e.children) walkExpr(c, fn);
+    }
+    static void walkStmt(const Stmt& s, const std::function<void(const Stmt&)>& sfn,
+                         const std::function<void(const Expr&)>& efn) {
+        sfn(s);
+        walkExpr(s.expr, efn);
+        for (const auto& c : s.body) walkStmt(c, sfn, efn);
+        for (const auto& c : s.elseBody) walkStmt(c, sfn, efn);
+        if (s.initStmt) walkStmt(*s.initStmt, sfn, efn);
+        if (s.stepStmt) walkStmt(*s.stepStmt, sfn, efn);
+    }
+
+    void analyze(const Program& prog) {
+        std::set<std::string> assigned;
+        auto noteExpr = [&](const Expr& x) {
+            if (x.kind == Expr::Kind::Call && x.name == "millis") usesMillis_ = true;
+        };
+        auto noteStmt = [&](const Stmt& x) {
+            if (x.kind == Stmt::Kind::Assign) assigned.insert(x.varName);
+        };
+        for (const auto& f : prog.functions) {
+            funcDecls_[f.name] = &f;
+            for (const auto& prm : f.params) allocVar(f.name + "::" + prm);
+            for (const auto& st : f.body) walkStmt(st, noteStmt, noteExpr);
+        }
+        for (const auto& g : prog.globals) walkExpr(g.expr, noteExpr);
+        for (const auto& g : prog.globals) {
+            long long v = 0;
+            if (!assigned.count(g.varName) && constValue(g.expr, v)) constVars_[g.varName] = v;
+        }
+    }
+
+    bool constValue(const Expr& e, long long& out) const {
+        switch (e.kind) {
+            case Expr::Kind::Num: out = e.numVal; return true;
+            case Expr::Kind::Var: {
+                if (e.name == "LED_BUILTIN") { out = 13; return true; }
+                if (curFn_.empty() || !vars_.count(curFn_ + "::" + e.name)) {
+                    auto it = constVars_.find(e.name);
+                    if (it != constVars_.end()) { out = it->second; return true; }
+                }
+                return false;
+            }
+            case Expr::Kind::Unary: {
+                long long v = 0;
+                if (!constValue(e.children[0], v)) return false;
+                if (e.op == "-") out = -v;
+                else if (e.op == "~") out = ~v;
+                else if (e.op == "!") out = !v;
+                else return false;
+                return true;
+            }
+            case Expr::Kind::Binary: {
+                long long a = 0, b = 0;
+                if (!constValue(e.children[0], a) || !constValue(e.children[1], b)) return false;
+                if (e.op == "+") out = a + b;
+                else if (e.op == "-") out = a - b;
+                else if (e.op == "*") out = a * b;
+                else if (e.op == "/" && b != 0) out = a / b;
+                else if (e.op == "%" && b != 0) out = a % b;
+                else if (e.op == "&") out = a & b;
+                else if (e.op == "|") out = a | b;
+                else if (e.op == "^") out = a ^ b;
+                else if (e.op == "<<") out = a << (b & 31);
+                else if (e.op == ">>") out = a >> (b & 31);
+                else return false;
+                return true;
+            }
+            default: return false;
+        }
+    }
+
+    bool findVar(const std::string& name, uint16_t& addr) const {
+        if (!curFn_.empty()) {
+            auto it = vars_.find(curFn_ + "::" + name);
+            if (it != vars_.end()) { addr = it->second; return true; }
+        }
+        auto it = vars_.find(name);
+        if (it != vars_.end()) { addr = it->second; return true; }
+        return false;
+    }
+    uint16_t declareLocal(const std::string& name) {
+        return allocVar(curFn_.empty() ? name : curFn_ + "::" + name);
+    }
+
+    // ---------------------------------------------------------------------
+    // Expressions: result is a 16-bit value in r25:r24
+    // ---------------------------------------------------------------------
+    void emitNormalizeBool() {
+        emit(orw(24, 25));
+        emit(ldi(24, 0));
+        emit(ldi(25, 0));
+        emit(breq(1));
+        emit(ldi(24, 1));
+    }
+
+    void emitExpr(const Expr& e) {
         switch (e.kind) {
             case Expr::Kind::Num:
                 emitLoadConst16(24, 25, static_cast<uint16_t>(e.numVal & 0xFFFF));
@@ -1047,26 +1463,25 @@ private:
                     emitLoadConst16(24, 25, 13);
                     break;
                 }
-                auto it = vars_.find(e.name);
-                if (it == vars_.end()) {
+                uint16_t addr = 0;
+                if (!findVar(e.name, addr)) {
                     diags_.push_back({file_, 1, 1, "error", "'" + e.name + "' was not declared in this scope"});
                     emitLoadConst16(24, 25, 0);
                 } else {
-                    emit(lds(24, it->second));
-                    emit(lds(25, static_cast<uint16_t>(it->second + 1)));
+                    emit(lds(24, addr));
+                    emit(lds(25, static_cast<uint16_t>(addr + 1)));
                 }
                 break;
             }
             case Expr::Kind::Unary: {
-                emitExpr(e.children[0], delayMsAddr, serInit, serTx, serLn);
+                emitExpr(e.children[0]);
                 if (e.op == "-") {
-                    // 16-bit two's complement of r25:r24: COM r25; COM r24; ADIW r24, 1
                     emit(0x9590); // COM r25
                     emit(0x9580); // COM r24
                     emit(0x9601); // ADIW r24, 1
                 } else if (e.op == "~") {
-                    emit(0x9580); // COM r24
-                    emit(0x9590); // COM r25
+                    emit(0x9580);
+                    emit(0x9590);
                 } else if (e.op == "!") {
                     emit(orw(24, 25));
                     emit(ldi(25, 0));
@@ -1081,32 +1496,63 @@ private:
                 }
                 break;
             }
+            case Expr::Kind::Ternary: {
+                emitExpr(e.children[0]);
+                size_t jz = emitJmpIfZero();
+                emitExpr(e.children[1]);
+                size_t jEnd = emitJmp();
+                patchJmp(jz, pc());
+                emitExpr(e.children[2]);
+                patchJmp(jEnd, pc());
+                break;
+            }
             case Expr::Kind::Binary: {
-                emitExpr(e.children[0], delayMsAddr, serInit, serTx, serLn);
+                if (e.op == "&&" || e.op == "||") {
+                    emitExpr(e.children[0]);
+                    size_t j1 = (e.op == "&&") ? emitJmpIfZero() : emitJmpIfNonZero();
+                    emitExpr(e.children[1]);
+                    emitNormalizeBool();
+                    size_t j2 = emitJmp();
+                    patchJmp(j1, pc());
+                    emitLoadConst16(24, 25, e.op == "&&" ? 0 : 1);
+                    patchJmp(j2, pc());
+                    break;
+                }
+                emitExpr(e.children[0]);
                 emit(push(24));
                 emit(push(25));
-                emitExpr(e.children[1], delayMsAddr, serInit, serTx, serLn);
-                // r25:r24 = rhs, stack top -> r23:r22 = lhs
+                emitExpr(e.children[1]);
+                // r25:r24 = rhs, r23:r22 = lhs
                 emit(pop(23));
                 emit(pop(22));
                 if (e.op == "+") {
-                    emit(addw(22, 24));
-                    emit(adcw(23, 25));
-                    emit(static_cast<uint16_t>(0x2C00 | ((22 & 0x10) << 5) | (24 << 4) | (22 & 0x0F)));
-                    emit(static_cast<uint16_t>(0x2C00 | ((23 & 0x10) << 5) | (25 << 4) | (23 & 0x0F)));
+                    emit(addw(22, 24)); emit(adcw(23, 25));
+                    emit(movr(24, 22)); emit(movr(25, 23));
                 } else if (e.op == "-") {
                     emit(subw(22, 24)); emit(sbcw(23, 25));
-                    emit(static_cast<uint16_t>(0x2C00 | ((22 & 0x10) << 5) | (24 << 4) | (22 & 0x0F)));
-                    emit(static_cast<uint16_t>(0x2C00 | ((23 & 0x10) << 5) | (25 << 4) | (23 & 0x0F)));
+                    emit(movr(24, 22)); emit(movr(25, 23));
                 } else if (e.op == "&") {
                     emit(andw(24, 22)); emit(andw(25, 23));
                 } else if (e.op == "|") {
                     emit(orw(24, 22)); emit(orw(25, 23));
                 } else if (e.op == "^") {
                     emit(eorw(24, 22)); emit(eorw(25, 23));
-                } else if (e.op == "==" || e.op == "!=" || e.op == "<" || e.op == ">") {
-                    emit(cpw(22, 24));
-                    emit(cpcw(23, 25));
+                } else if (e.op == "*") {
+                    emitCallTo(mulAddr_);
+                } else if (e.op == "/") {
+                    emitCallTo(divAddr_);
+                    emit(movr(24, 22)); emit(movr(25, 23));
+                } else if (e.op == "%") {
+                    emitCallTo(divAddr_);
+                    emit(movr(24, 18)); emit(movr(25, 19));
+                } else if (e.op == "<<") {
+                    emitCallTo(shlAddr_);
+                } else if (e.op == ">>") {
+                    emitCallTo(shrAddr_);
+                } else if (e.op == "==" || e.op == "!=" || e.op == "<" || e.op == ">" || e.op == "<=" || e.op == ">=") {
+                    bool swap = (e.op == ">" || e.op == "<=");
+                    if (!swap) { emit(cpw(22, 24)); emit(cpcw(23, 25)); }
+                    else       { emit(cpw(24, 22)); emit(cpcw(25, 23)); }
                     size_t brTrue = emitPlaceholder();
                     emitLoadConst16(24, 25, 0);
                     size_t rjEnd = emitPlaceholder();
@@ -1116,29 +1562,66 @@ private:
                     int rel = static_cast<int>(tPos) - static_cast<int>(brTrue + 1);
                     if (e.op == "==") words_[brTrue] = breq(rel);
                     else if (e.op == "!=") words_[brTrue] = brne(rel);
-                    else if (e.op == "<") words_[brTrue] = static_cast<uint16_t>(0xF004 | ((rel & 0x7F) << 3)); // BRLT
-                    else words_[brTrue] = static_cast<uint16_t>(0xF404 | ((rel & 0x7F) << 3)); // BRGE
+                    else if (e.op == "<" || e.op == ">") words_[brTrue] = brlt(rel);
+                    else words_[brTrue] = brge(rel);
                     words_[rjEnd] = rjmp(static_cast<int>(ePos) - static_cast<int>(rjEnd + 1));
+                } else {
+                    diags_.push_back({file_, 1, 1, "error", "Operator '" + e.op + "' is not supported by the built-in AVR compiler"});
                 }
                 break;
             }
-            case Expr::Kind::Call: {
-                emitCall(e, delayMsAddr, serInit, serTx, serLn);
+            case Expr::Kind::Call:
+                emitCall(e);
                 break;
-            }
         }
     }
 
-    void emitCall(const Expr& e, uint16_t delayMsAddr, uint16_t serInit, uint16_t serTx, uint16_t serLn) {
+    // ---------------------------------------------------------------------
+    // Serial printing helpers
+    // ---------------------------------------------------------------------
+    void emitPrintArg(const Expr& a, bool raw) {
+        if (a.kind == Expr::Kind::StringLit) {
+            for (unsigned char ch : a.name) {
+                emit(ldi(24, ch));
+                emitCallTo(txAddr_);
+            }
+        } else if (a.kind == Expr::Kind::Ternary) {
+            emitExpr(a.children[0]);
+            size_t jz = emitJmpIfZero();
+            emitPrintArg(a.children[1], raw);
+            size_t jEnd = emitJmp();
+            patchJmp(jz, pc());
+            emitPrintArg(a.children[2], raw);
+            patchJmp(jEnd, pc());
+        } else if (a.kind == Expr::Kind::Num && a.name == "char") {
+            emit(ldi(24, static_cast<uint8_t>(a.numVal)));
+            emitCallTo(txAddr_);
+        } else {
+            emitExpr(a);
+            emitCallTo(raw ? txAddr_ : printAddr_);
+        }
+    }
+
+    void emitCrlf() {
+        emit(ldi(24, '\r')); emitCallTo(txAddr_);
+        emit(ldi(24, '\n')); emitCallTo(txAddr_);
+    }
+
+    void emitCall(const Expr& e) {
         if (e.name == "pinMode" && e.args.size() == 2) {
             int pin = evalConstPin(e.args[0]);
             uint8_t ddr = 0, port = 0, pinReg = 0, bit = 0;
-            if (pin >= 0 && mapArduinoPin(pin, ddr, port, pinReg, bit) && e.args[1].kind == Expr::Kind::Num) {
-                if (e.args[1].numVal == 1) emit(sbi(ddr, bit));
-                else {
+            if (pin >= 0 && mapArduinoPin(pin, ddr, port, pinReg, bit)) {
+                if (e.args[1].kind != Expr::Kind::Num) {
+                    diags_.push_back({file_, 1, 1, "error", "pinMode() mode must be INPUT, OUTPUT or INPUT_PULLUP"});
+                } else if (e.args[1].numVal == 1) {
+                    emit(sbi(ddr, bit));
+                } else {
                     emit(cbi(ddr, bit));
                     if (e.args[1].numVal == 2) emit(sbi(port, bit));
                 }
+            } else if (pin >= 0) {
+                diags_.push_back({file_, 1, 1, "error", "Pin " + std::to_string(pin) + " is not available on " + tgt_.mcu});
             }
             return;
         }
@@ -1149,17 +1632,16 @@ private:
                 if (e.args[1].kind == Expr::Kind::Num) {
                     emit(e.args[1].numVal != 0 ? sbi(port, bit) : cbi(port, bit));
                 } else {
-                    emitExpr(e.args[1], delayMsAddr, serInit, serTx, serLn);
-                    emit(orw(24, 25));
-                    size_t brLow = emitPlaceholder();
+                    emitExpr(e.args[1]);
+                    size_t jz = emitJmpIfZero();
                     emit(sbi(port, bit));
-                    size_t rjEnd = emitPlaceholder();
-                    uint16_t lowPos = pc();
+                    size_t jEnd = emitJmp();
+                    patchJmp(jz, pc());
                     emit(cbi(port, bit));
-                    uint16_t endPos = pc();
-                    words_[brLow] = breq(static_cast<int>(lowPos) - static_cast<int>(brLow + 1));
-                    words_[rjEnd] = rjmp(static_cast<int>(endPos) - static_cast<int>(rjEnd + 1));
+                    patchJmp(jEnd, pc());
                 }
+            } else if (pin >= 0) {
+                diags_.push_back({file_, 1, 1, "error", "Pin " + std::to_string(pin) + " is not available on " + tgt_.mcu});
             }
             return;
         }
@@ -1175,127 +1657,265 @@ private:
             }
             return;
         }
-        if (e.name == "delay" && e.args.size() == 1 && delayMsAddr > 0) {
-            emitExpr(e.args[0], delayMsAddr, serInit, serTx, serLn);
-            emit(rcall(static_cast<int>(delayMsAddr) - static_cast<int>(pc() + 1)));
+        if (e.name == "delay" && e.args.size() == 1) {
+            emitExpr(e.args[0]);
+            emitCallTo(delayMsAddr_);
             return;
         }
         if (e.name == "delayMicroseconds" && e.args.size() == 1) {
             emit(0x0000); emit(0x0000);
             return;
         }
-        if (e.name == "Serial.begin" && serInit > 0) {
-            if (!e.args.empty()) emitExpr(e.args[0], delayMsAddr, serInit, serTx, serLn);
-            emit(rcall(static_cast<int>(serInit) - static_cast<int>(pc() + 1)));
+        if ((e.name == "min" || e.name == "max") && e.args.size() == 2) {
+            Expr cmp{Expr::Kind::Binary, 0, "", e.name == "min" ? "<" : ">", {}, {e.args[0], e.args[1]}};
+            Expr t;
+            t.kind = Expr::Kind::Ternary;
+            t.children = {cmp, e.args[0], e.args[1]};
+            emitExpr(t);
             return;
         }
-        if ((e.name == "Serial.print" || e.name == "Serial.write") && e.args.size() == 1 && serTx > 0) {
-            if (e.args[0].kind == Expr::Kind::StringLit) {
-                for (unsigned char ch : e.args[0].name) {
-                    emit(ldi(24, ch));
-                    emit(rcall(static_cast<int>(serTx) - static_cast<int>(pc() + 1)));
-                }
-            } else {
-                emitExpr(e.args[0], delayMsAddr, serInit, serTx, serLn);
-                emit(rcall(static_cast<int>(serTx) - static_cast<int>(pc() + 1)));
-            }
+        if (e.name == "abs" && e.args.size() == 1) {
+            Expr zero{Expr::Kind::Num, 0, "", "", {}, {}};
+            Expr cmp{Expr::Kind::Binary, 0, "", "<", {}, {e.args[0], zero}};
+            Expr neg{Expr::Kind::Unary, 0, "", "-", {}, {e.args[0]}};
+            Expr t;
+            t.kind = Expr::Kind::Ternary;
+            t.children = {cmp, neg, e.args[0]};
+            emitExpr(t);
             return;
         }
-        if (e.name == "Serial.println" && serLn > 0) {
-            if (e.args.size() == 1 && e.args[0].kind == Expr::Kind::StringLit) {
-                for (unsigned char ch : e.args[0].name) {
-                    emit(ldi(24, ch));
-                    emit(rcall(static_cast<int>(serTx) - static_cast<int>(pc() + 1)));
-                }
-                emit(ldi(24, '\r'));
-                emit(rcall(static_cast<int>(serTx) - static_cast<int>(pc() + 1)));
-                emit(ldi(24, '\n'));
-                emit(rcall(static_cast<int>(serTx) - static_cast<int>(pc() + 1)));
-            } else if (!e.args.empty()) {
-                emitExpr(e.args[0], delayMsAddr, serInit, serTx, serLn);
-                emit(rcall(static_cast<int>(serLn) - static_cast<int>(pc() + 1)));
+        if (e.name == "constrain" && e.args.size() == 3) {
+            Expr lt{Expr::Kind::Binary, 0, "", "<", {}, {e.args[0], e.args[1]}};
+            Expr gt{Expr::Kind::Binary, 0, "", ">", {}, {e.args[0], e.args[2]}};
+            Expr inner;
+            inner.kind = Expr::Kind::Ternary;
+            inner.children = {gt, e.args[2], e.args[0]};
+            Expr t;
+            t.kind = Expr::Kind::Ternary;
+            t.children = {lt, e.args[1], inner};
+            emitExpr(t);
+            return;
+        }
+        if (e.name == "millis" && e.args.empty()) {
+            emit(0x94F8); // CLI
+            emit(lds(24, millisVar_));
+            emit(lds(25, static_cast<uint16_t>(millisVar_ + 1)));
+            emit(0x9478); // SEI
+            return;
+        }
+        if (e.name == "Serial.begin") {
+            long long baud = 9600;
+            if (!e.args.empty() && e.args[0].kind == Expr::Kind::Num && e.args[0].numVal > 0) baud = e.args[0].numVal;
+            uint32_t b = static_cast<uint32_t>(baud);
+            uint32_t ubrr = (tgt_.fCpu + 4u * b) / (8u * b);
+            ubrr = ubrr > 0 ? ubrr - 1 : 0;
+            emit(ldi(16, static_cast<uint8_t>(ubrr & 0xFF))); emit(sts(0x00C4, 16)); // UBRR0L
+            emit(ldi(16, static_cast<uint8_t>((ubrr >> 8) & 0x0F))); emit(sts(0x00C5, 16)); // UBRR0H
+            emit(ldi(16, 0x02)); emit(sts(0x00C0, 16)); // U2X0
+            emit(ldi(16, 0x18)); emit(sts(0x00C1, 16)); // RXEN0 | TXEN0
+            emit(ldi(16, 0x06)); emit(sts(0x00C2, 16)); // 8N1
+            return;
+        }
+        if (e.name == "Serial.print" || e.name == "Serial.println" || e.name == "Serial.write") {
+            bool raw = (e.name == "Serial.write");
+            bool ln = (e.name == "Serial.println");
+            if (e.args.size() > 1) {
+                diags_.push_back({file_, 1, 1, "error", e.name + "(value, format) is not supported by the built-in AVR compiler"});
+                return;
             }
+            if (e.args.empty()) {
+                if (ln) emitCrlf();
+                return;
+            }
+            emitPrintArg(e.args[0], raw);
+            if (ln) emitCrlf();
             return;
         }
 
-        auto fit = funcAddrs_.find(e.name);
-        if (fit != funcAddrs_.end()) {
-            emit(rcall(static_cast<int>(fit->second) - static_cast<int>(pc() + 1)));
+        auto fdIt = funcDecls_.find(e.name);
+        if (fdIt != funcDecls_.end()) {
+            const FuncDecl& fd = *fdIt->second;
+            if (e.args.size() != fd.params.size()) {
+                diags_.push_back({file_, 1, 1, "error", "Wrong number of arguments in call to '" + e.name + "'"});
+                return;
+            }
+            for (size_t i = 0; i < e.args.size(); ++i) {
+                emitExpr(e.args[i]);
+                uint16_t a = allocVar(fd.name + "::" + fd.params[i]);
+                emit(sts(a, 24));
+                emit(sts(static_cast<uint16_t>(a + 1), 25));
+            }
+            auto fit = funcAddrs_.find(e.name);
+            if (fit != funcAddrs_.end()) {
+                emitCallTo(fit->second);
+            } else {
+                emit(0x940E);
+                pendingCalls_.push_back({emitPlaceholder(), e.name});
+            }
             return;
         }
         diags_.push_back({file_, 1, 1, "error", "Undefined function '" + e.name + "'"});
     }
 
-    static int evalConstPin(const Expr& e) {
-        if (e.kind == Expr::Kind::Num) return static_cast<int>(e.numVal);
-        if (e.kind == Expr::Kind::Var && e.name == "LED_BUILTIN") return 13;
-        return 13;
+    int evalConstPin(const Expr& e) {
+        long long v = 0;
+        if (constValue(e, v)) return static_cast<int>(v);
+        diags_.push_back({file_, 1, 1, "error",
+            "Pin number must be a compile-time constant (use a number, #define, or a const global that is never reassigned)"});
+        return -1;
     }
 
-    void emitStmt(const Stmt& s, uint16_t delayMsAddr, uint16_t serInit, uint16_t serTx, uint16_t serLn) {
+    // ---------------------------------------------------------------------
+    // Statements
+    // ---------------------------------------------------------------------
+    void patchAll(const std::vector<size_t>& idx, uint16_t target) {
+        for (size_t i : idx) words_[i] = target;
+    }
+    void emitBody(const std::vector<Stmt>& v) {
+        for (const auto& c : v) emitStmt(c);
+    }
+
+    void emitStmt(const Stmt& s) {
         switch (s.kind) {
             case Stmt::Kind::Empty: break;
-            case Stmt::Kind::Block:
-                for (const auto& c : s.body) emitStmt(c, delayMsAddr, serInit, serTx, serLn);
-                break;
+            case Stmt::Kind::Block: emitBody(s.body); break;
             case Stmt::Kind::VarDecl: {
-                uint16_t addr = allocVar(s.varName);
-                emitExpr(s.expr, delayMsAddr, serInit, serTx, serLn);
+                uint16_t addr = declareLocal(s.varName);
+                emitExpr(s.expr);
                 emit(sts(addr, 24));
                 emit(sts(static_cast<uint16_t>(addr + 1), 25));
                 break;
             }
             case Stmt::Kind::Assign: {
-                uint16_t addr = allocVar(s.varName);
-                emitExpr(s.expr, delayMsAddr, serInit, serTx, serLn);
+                uint16_t addr = 0;
+                if (!findVar(s.varName, addr)) addr = declareLocal(s.varName);
+                emitExpr(s.expr);
                 emit(sts(addr, 24));
                 emit(sts(static_cast<uint16_t>(addr + 1), 25));
                 break;
             }
             case Stmt::Kind::ExprStmt:
-                emitExpr(s.expr, delayMsAddr, serInit, serTx, serLn);
+                emitExpr(s.expr);
                 break;
             case Stmt::Kind::If: {
-                emitExpr(s.expr, delayMsAddr, serInit, serTx, serLn);
-                emit(orw(24, 25));
-                size_t brFalse = emitPlaceholder();
-                for (const auto& c : s.body) emitStmt(c, delayMsAddr, serInit, serTx, serLn);
+                emitExpr(s.expr);
+                size_t jz = emitJmpIfZero();
+                emitBody(s.body);
                 if (s.elseBody.empty()) {
-                    words_[brFalse] = breq(static_cast<int>(pc()) - static_cast<int>(brFalse + 1));
+                    patchJmp(jz, pc());
                 } else {
-                    size_t rjEnd = emitPlaceholder();
-                    words_[brFalse] = breq(static_cast<int>(pc()) - static_cast<int>(brFalse + 1));
-                    for (const auto& c : s.elseBody) emitStmt(c, delayMsAddr, serInit, serTx, serLn);
-                    words_[rjEnd] = rjmp(static_cast<int>(pc()) - static_cast<int>(rjEnd + 1));
+                    size_t jEnd = emitJmp();
+                    patchJmp(jz, pc());
+                    emitBody(s.elseBody);
+                    patchJmp(jEnd, pc());
                 }
                 break;
             }
             case Stmt::Kind::While: {
                 uint16_t top = pc();
-                emitExpr(s.expr, delayMsAddr, serInit, serTx, serLn);
-                emit(orw(24, 25));
-                size_t brOut = emitPlaceholder();
-                for (const auto& c : s.body) emitStmt(c, delayMsAddr, serInit, serTx, serLn);
-                emit(rjmp(static_cast<int>(top) - static_cast<int>(pc() + 1)));
-                words_[brOut] = breq(static_cast<int>(pc()) - static_cast<int>(brOut + 1));
+                emitExpr(s.expr);
+                size_t jz = emitJmpIfZero();
+                loops_.push_back({});
+                emitBody(s.body);
+                LoopCtx ctx = std::move(loops_.back());
+                loops_.pop_back();
+                patchAll(ctx.continues, top);
+                patchJmp(emitJmp(), top);
+                patchJmp(jz, pc());
+                patchAll(ctx.breaks, pc());
                 break;
             }
             case Stmt::Kind::For: {
-                if (s.initStmt) emitStmt(*s.initStmt, delayMsAddr, serInit, serTx, serLn);
+                if (s.initStmt) emitStmt(*s.initStmt);
                 uint16_t top = pc();
-                emitExpr(s.expr, delayMsAddr, serInit, serTx, serLn);
-                emit(orw(24, 25));
-                size_t brOut = emitPlaceholder();
-                for (const auto& c : s.body) emitStmt(c, delayMsAddr, serInit, serTx, serLn);
-                if (s.stepStmt) emitStmt(*s.stepStmt, delayMsAddr, serInit, serTx, serLn);
-                emit(rjmp(static_cast<int>(top) - static_cast<int>(pc() + 1)));
-                words_[brOut] = breq(static_cast<int>(pc()) - static_cast<int>(brOut + 1));
+                emitExpr(s.expr);
+                size_t jz = emitJmpIfZero();
+                loops_.push_back({});
+                emitBody(s.body);
+                LoopCtx ctx = std::move(loops_.back());
+                loops_.pop_back();
+                patchAll(ctx.continues, pc());
+                if (s.stepStmt) emitStmt(*s.stepStmt);
+                patchJmp(emitJmp(), top);
+                patchJmp(jz, pc());
+                patchAll(ctx.breaks, pc());
                 break;
             }
-            case Stmt::Kind::Return:
-                if (s.expr.kind != Expr::Kind::Num || s.expr.numVal != 0) {
-                    emitExpr(s.expr, delayMsAddr, serInit, serTx, serLn);
+            case Stmt::Kind::DoWhile: {
+                uint16_t top = pc();
+                loops_.push_back({});
+                emitBody(s.body);
+                LoopCtx ctx = std::move(loops_.back());
+                loops_.pop_back();
+                patchAll(ctx.continues, pc());
+                emitExpr(s.expr);
+                patchJmp(emitJmpIfNonZero(), top);
+                patchAll(ctx.breaks, pc());
+                break;
+            }
+            case Stmt::Kind::Switch: {
+                emitExpr(s.expr);
+                std::vector<size_t> caseJmps;
+                for (const auto& c : s.body) {
+                    if (c.kind != Stmt::Kind::Case) continue;
+                    long long v = 0;
+                    if (!constValue(c.expr, v)) {
+                        diags_.push_back({file_, c.line, 1, "error", "case label does not reduce to an integer constant"});
+                    }
+                    emit(ldi(22, static_cast<uint8_t>(v & 0xFF)));
+                    emit(ldi(23, static_cast<uint8_t>((v >> 8) & 0xFF)));
+                    emit(cpw(24, 22));
+                    emit(cpcw(25, 23));
+                    emit(brne(2));
+                    caseJmps.push_back(emitJmp());
                 }
+                size_t defaultJmp = emitJmp();
+                LoopCtx sw;
+                sw.isSwitch = true;
+                loops_.push_back(std::move(sw));
+                size_t ci = 0;
+                bool hasDefault = false;
+                for (const auto& c : s.body) {
+                    if (c.kind == Stmt::Kind::Case) {
+                        patchJmp(caseJmps[ci++], pc());
+                    } else if (c.kind == Stmt::Kind::Default) {
+                        patchJmp(defaultJmp, pc());
+                        hasDefault = true;
+                    } else {
+                        emitStmt(c);
+                    }
+                }
+                LoopCtx done = std::move(loops_.back());
+                loops_.pop_back();
+                if (!hasDefault) patchJmp(defaultJmp, pc());
+                patchAll(done.breaks, pc());
+                break;
+            }
+            case Stmt::Kind::Break:
+                if (loops_.empty()) {
+                    diags_.push_back({file_, s.line, s.col, "error", "break statement not within loop or switch"});
+                } else {
+                    loops_.back().breaks.push_back(emitJmp());
+                }
+                break;
+            case Stmt::Kind::Continue: {
+                bool placed = false;
+                for (size_t i = loops_.size(); i-- > 0;) {
+                    if (!loops_[i].isSwitch) {
+                        loops_[i].continues.push_back(emitJmp());
+                        placed = true;
+                        break;
+                    }
+                }
+                if (!placed) diags_.push_back({file_, s.line, s.col, "error", "continue statement not within a loop"});
+                break;
+            }
+            case Stmt::Kind::Case:
+            case Stmt::Kind::Default:
+                diags_.push_back({file_, s.line, s.col, "error", "case/default label not within a switch statement"});
+                break;
+            case Stmt::Kind::Return:
+                emitExpr(s.expr);
                 emit(0x9508);
                 break;
         }
