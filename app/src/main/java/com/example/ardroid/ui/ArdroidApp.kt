@@ -116,6 +116,7 @@ fun ArdroidApp(
     val liveBuildLog by viewModel.liveBuildLog.collectAsStateWithLifecycle()
     val lastBuildResult by viewModel.lastBuildResult.collectAsStateWithLifecycle()
     val boardOptions by viewModel.boardOptions.collectAsStateWithLifecycle()
+    val uploadUi by viewModel.uploadUi.collectAsStateWithLifecycle()
     val isUploading by viewModel.isUploading.collectAsStateWithLifecycle()
     val uploadProgress by viewModel.uploadProgress.collectAsStateWithLifecycle()
     val packageTaskProgress by viewModel.packageTaskProgress.collectAsStateWithLifecycle()
@@ -346,6 +347,11 @@ fun ArdroidApp(
                                         onOpenBoardOptions = viewModel::openBoardOptions,
                                         onDismissBoardOptions = viewModel::dismissBoardOptions,
                                         onSaveBoardOptions = viewModel::saveBoardOptions,
+                                        uploadUi = uploadUi,
+                                        onDismissUpload = viewModel::dismissUploadDialog,
+                                        onRefreshUsb = viewModel::refreshUsbDevices,
+                                        onSelectUsb = viewModel::selectUsbDevice,
+                                        onRequestUsbPermission = viewModel::requestUsbPermission,
                                     )
                                 }
                                 composable<BoardsRoute> {
