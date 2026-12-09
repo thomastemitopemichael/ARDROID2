@@ -179,8 +179,10 @@ jobs:
           cd "$T"
           zip -qr "$ROOT/assets/xtensa-data.zip" lib/gcc xtensa-esp-elf/include \
             xtensa-esp-elf/sys-include xtensa-esp-elf/lib \
-            -x '*/plugin/*' 'xtensa-esp-elf/lib/esp32/*' 'xtensa-esp-elf/lib/esp32s2/*' \
-               'lib/gcc/*/esp32/*' 'lib/gcc/*/esp32s2/*'
+            -x '*/plugin/*' 'xtensa-esp-elf/lib/esp32s2/*' 'lib/gcc/*/esp32s2/*'
+          # esp32 and esp32s3 multilibs are shipped: GCC selects them via -mdynconfig=xtensa_<mcu>.so, and a
+          # missing multilib falls back to the big-endian base libs ("cross-endian linking ... not supported").
+          # esp32s2 is still excluded to save size; remove the exclusion above to support ESP32-S2 boards too.
           du -sh "$JNI" "$ROOT/assets"
 
       - name: Build Debug APK
