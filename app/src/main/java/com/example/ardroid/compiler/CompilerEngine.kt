@@ -2,6 +2,8 @@ package com.example.ardroid.compiler
 
 import android.os.Build
 import com.example.ardroid.boardmanager.BoardRepository
+import com.example.ardroid.boardmanager.BoardOptions
+import com.example.ardroid.boardmanager.BoardOptionsStore
 import com.example.ardroid.boardmanager.BoardsTxtParser
 import com.example.ardroid.core.model.BoardSpec
 import com.example.ardroid.core.model.BuildArtifact
@@ -811,10 +813,17 @@ class CompilerEngine(
         }
 
         // Parse board key settings from boards.txt if installed
-        val boardsKv = platformTxtFile?.parentFile?.let { platDir ->
+        val rawBoardsKv = platformTxtFile?.parentFile?.let { platDir ->
             File(platDir, "boards.txt").takeIf { it.isFile }?.let { BoardsTxtParser.parseKeyValueFile(it.readText()) }
         }.orEmpty()
         val boardKey = board.id.substringAfterLast(':')
+        // Apply the board options (PSRAM, flash size, partition scheme, CPU frequency, ...) chosen for this project.
+        val savedBoardOptions = BoardOptionsStore.load(File(project.rootPath), board.id)
+        // Until the user saves options, keep the plain boards.txt defaults (previous behaviour).
+        val boardsKv = if (savedBoardOptions.isEmpty()) rawBoardsKv else BoardOptions.effectiveKv(rawBoardsKv, boardKey, savedBoardOptions)
+        if (savedBoardOptions.isNotEmpty()) {
+            emit("[OPTIONS] " + savedBoardOptions.entries.joinToString(", ") { "${it.key}=${it.value}" })
+        }
         val flashMode = boardsKv["$boardKey.build.flash_mode"] ?: "dio"
         val flashFreq = boardsKv["$boardKey.build.flash_freq"] ?: "80m"
         val flashSize = boardsKv["$boardKey.build.flash_size"] ?: "${(board.flashKb / 1024).coerceAtLeast(4)}MB"
@@ -969,7 +978,7 @@ class CompilerEngine(
         }
 
         val extraBoardDefines = buildList {
-            add("-DF_CPU=${board.cpuFreqMhz}000000L")
+            add("-DF_CPU=${boardsKv["$boardKey.build.f_cpu"]?.takeIf { it.isNotBlank() && !it.contains('{') } ?: "${board.cpuFreqMhz}000000L"}")
             add("-DARDUINO=10819")
             add("-DARDUINO_${board.buildBoard}")
             add("-DARDUINO_ARCH_ESP32")
@@ -979,9 +988,14 @@ class CompilerEngine(
             add("-DARDUINO_HOST_OS=\"android\"")
             add("-DARDUINO_FQBN=\"esp32:esp32:$boardKey\"")
             add("-DESP32=ESP32")
-            add("-DCORE_DEBUG_LEVEL=0")
-            add("-DARDUINO_RUNNING_CORE=1")
-            add("-DARDUINO_EVENT_RUNNING_CORE=1")
+            add("-DCORE_DEBUG_LEVEL=${boardsKv["$boardKey.build.code_debug"]?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotEmpty() } ?: "0"}")
+            // boards.txt stores these as full flags, e.g. "-DARDUINO_RUNNING_CORE=0".
+            add(boardsKv["$boardKey.build.loop_core"]?.trim()?.takeIf { it.startsWith("-D") } ?: "-DARDUINO_RUNNING_CORE=1")
+            add(boardsKv["$boardKey.build.event_core"]?.trim()?.takeIf { it.startsWith("-D") } ?: "-DARDUINO_EVENT_RUNNING_CORE=1")
+            // Extra defines of the selected options, e.g. "-DBOARD_HAS_PSRAM" for PSRAM.
+            boardsKv["$boardKey.build.defines"]?.split(Regex("\\s+"))
+                ?.filter { it.startsWith("-") && !it.contains('{') }
+                ?.forEach { add(it) }
             if (mcu == "esp32s3" || mcu == "esp32s2") {
                 add("-DARDUINO_USB_MODE=$usbMode")
                 add("-DARDUINO_USB_CDC_ON_BOOT=$cdcOnBoot")
