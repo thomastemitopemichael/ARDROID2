@@ -335,6 +335,31 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Binaries of the last successful build that can be exported (app .bin, merged image, ELF, HEX, UF2 ...). */
+    fun computeExportItems(): List<com.example.ardroid.uploader.FirmwareExporter.ExportItem> {
+        val proj = _activeProject.value ?: return emptyList()
+        val result = _lastBuildResult.value ?: return emptyList()
+        if (!result.success) return emptyList()
+        return com.example.ardroid.uploader.FirmwareExporter.items(
+            boardRepo.getBoardById(proj.targetBoardId), proj.name, result.artifacts,
+        )
+    }
+
+    fun exportBinaryTo(item: com.example.ardroid.uploader.FirmwareExporter.ExportItem, uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { item.producer() }
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: error("Cannot open destination URI")
+                bytes.size
+            }.onSuccess {
+                _snackbarMessage.value = "Exported ${item.fileName} ($it bytes)"
+            }.onFailure {
+                _snackbarMessage.value = "Export failed: ${it.message}"
+            }
+        }
+    }
+
     fun exportActiveProject(uri: Uri) {
         val proj = _activeProject.value ?: return
         viewModelScope.launch {

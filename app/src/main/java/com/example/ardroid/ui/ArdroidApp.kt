@@ -330,6 +330,8 @@ fun ArdroidApp(
                                         uploadProgress = uploadProgress,
                                         liveBuildLog = liveBuildLog,
                                         lastBuildResult = lastBuildResult,
+                                        exportItems = remember(lastBuildResult, activeProject) { viewModel.computeExportItems() },
+                                        onExport = { item, uri -> viewModel.exportBinaryTo(item, uri) },
                                         onOpenTab = viewModel::openFileTab,
                                         onCloseTab = viewModel::closeFileTab,
                                         onUpdateCode = viewModel::updateActiveTabContent,
