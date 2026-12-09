@@ -570,7 +570,7 @@ EspImageBuildResult buildEspImageFromElf(
     out[13] = static_cast<uint8_t>((chipId >> 8) & 0xFF);
     out[14] = 0;   // min_chip_rev
     out[15] = 0; out[16] = 0; // min_chip_rev_full = 0
-    out[17] = 99; out[18] = 0; // max_chip_rev_full = 99
+    out[17] = 0xFF; out[18] = 0xFF; // max_chip_rev_full = 0xFFFF (any revision, like esptool); 99 made v3.x ESP32 chips refuse to boot
     out[23] = 1;   // hash_appended = 1
 
     uint8_t xorChecksum = 0xEF;
