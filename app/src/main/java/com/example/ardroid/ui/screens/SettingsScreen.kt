@@ -46,6 +46,7 @@ fun SettingsScreen(
     onSetLineNumbers: (Boolean) -> Unit,
     onSetAutoSave: (Boolean) -> Unit,
     onSetAutoIndent: (Boolean) -> Unit,
+    onSetShowCompileStages: (Boolean) -> Unit = {},
     onSetCustomToolchainDir: (String) -> Unit,
     onClearBuildArtifacts: () -> Unit,
     onClearTempCache: () -> Unit,
@@ -93,6 +94,12 @@ fun SettingsScreen(
                         checked = settings.autoIndent,
                         onCheckedChange = onSetAutoIndent,
                         tag = "auto_indent_switch",
+                    )
+                    SettingSwitchRow(
+                        label = "Show compile stages (ArduinoDroid style)",
+                        checked = settings.showCompileStages,
+                        onCheckedChange = onSetShowCompileStages,
+                        tag = "compile_stages_switch",
                     )
                     HorizontalDivider()
                     Text("Editor Font Size: ${settings.editorFontSizeSp} sp", style = MaterialTheme.typography.bodyMedium)
