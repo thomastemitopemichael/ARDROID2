@@ -368,27 +368,58 @@ class ProjectManager(
             val destDir = File(storage.projectsDir, id)
             storage.unzipStreamToDirectory(inputStream, destDir)
 
-            val allFiles = destDir.walkTopDown().filter { it.isFile }.toList()
+            // Zips from GitHub etc. wrap everything in one folder ("repo-main/"): use that folder as the project root.
+            var projectRoot = destDir
+            while (true) {
+                val kids = projectRoot.listFiles()?.filter { !it.name.startsWith(".") && it.name != "__MACOSX" } ?: break
+                if (kids.size == 1 && kids[0].isDirectory) projectRoot = kids[0] else break
+            }
+
+            val skipDirNames = setOf(".git", ".github", ".pio", ".vscode", "node_modules", "examples", "example", "test", "tests")
+            val allFiles = projectRoot.walkTopDown()
+                .onEnter { d -> d == projectRoot || d.name !in skipDirNames }
+                .filter { it.isFile }
+                .toList()
+            val sourceExts = setOf("ino", "cpp", "c", "h", "hpp")
             val hasPicoCmake = allFiles.any { it.name == "CMakeLists.txt" && it.readText().contains("pico_sdk_init") }
             val hasEspIdfCmake = allFiles.any { it.name == "CMakeLists.txt" && it.readText().contains("idf_component_register") }
-            val firstSource = allFiles.firstOrNull {
-                it.extension.lowercase() in setOf("ino", "cpp", "c", "h")
-            }
+            val firstSource = allFiles.firstOrNull { it.extension.equals("ino", true) }
+                ?: allFiles.firstOrNull { it.name.equals("main.cpp", true) }
+                ?: allFiles.firstOrNull { it.extension.lowercase() == "cpp" }
+                ?: allFiles.firstOrNull { it.extension.lowercase() in sourceExts }
             val relMain = firstSource?.canonicalPath
-                ?.removePrefix(destDir.canonicalPath)
+                ?.removePrefix(projectRoot.canonicalPath)
                 ?.trimStart(File.separatorChar)
                 ?: allFiles.firstOrNull()?.name ?: "main.ino"
 
+            // ESP32 hints: platformio.ini, sdkconfig, or ESP32-only headers (WiFi.h, esp_*.h, FreeRTOS, BLE ...)
+            val pioText = File(projectRoot, "platformio.ini").takeIf { it.isFile }?.readText().orEmpty().lowercase()
+            val sourceSample = allFiles.filter { it.extension.lowercase() in sourceExts }.take(80)
+                .joinToString("\n") { it.readText().take(20_000) }
+            val esp32Headers = Regex(
+                """#\s*include\s*[<"](WiFi|WiFiClient|WiFiClientSecure|WebServer|AsyncTCP|ESPAsyncWebServer|HTTPClient|ESPmDNS|BluetoothSerial|BLEDevice|SPIFFS|LittleFS|Preferences|Update|esp_[A-Za-z0-9_]+|freertos/[A-Za-z_]+|driver/[A-Za-z_]+)\.h[>"]"""
+            )
+            val looksEsp32 = pioText.contains("espressif32") || pioText.contains("esp32") ||
+                File(projectRoot, "sdkconfig").isFile || esp32Headers.containsMatchIn(sourceSample)
+            val esp32BoardId = when {
+                pioText.contains("s3") -> "esp32:esp32:esp32s3"
+                pioText.contains("c3") -> "esp32:esp32:esp32c3"
+                pioText.contains("c6") -> "esp32:esp32:esp32c6"
+                pioText.contains("s2") -> "esp32:esp32:esp32s2"
+                else -> "esp32:esp32:esp32"
+            }
+
             val (family, buildSystem, boardId) = when {
                 hasPicoCmake -> Triple(PlatformFamily.RP_PICO, ProjectBuildSystem.PICO_SDK_CMAKE, "rp2040:rp2040:rpipico")
-                hasEspIdfCmake -> Triple(PlatformFamily.ESP32, ProjectBuildSystem.ESP_IDF_CMAKE, "esp32:esp32:esp32")
+                hasEspIdfCmake -> Triple(PlatformFamily.ESP32, ProjectBuildSystem.ESP_IDF_CMAKE, esp32BoardId)
+                looksEsp32 -> Triple(PlatformFamily.ESP32, ProjectBuildSystem.ARDUINO_SKETCH, esp32BoardId)
                 else -> Triple(PlatformFamily.ARDUINO_AVR, ProjectBuildSystem.ARDUINO_SKETCH, "arduino:avr:uno")
             }
 
             val entity = ProjectEntity(
                 id = id,
                 name = clean,
-                rootPath = destDir.absolutePath,
+                rootPath = projectRoot.absolutePath,
                 platformFamily = family.name,
                 buildSystem = buildSystem.name,
                 targetBoardId = boardId,
