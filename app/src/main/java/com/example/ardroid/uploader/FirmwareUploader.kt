@@ -31,6 +31,8 @@ class FirmwareUploader(
         artifact: BuildArtifact,
         deviceId: Int?,
         picoMountTreeUri: Uri? = null,
+        allArtifacts: List<BuildArtifact> = emptyList(),
+        flashBaud: Int? = null,
         onProgress: (Float, String) -> Unit,
     ): UploadResult = withContext(Dispatchers.IO) {
         val log = StringBuilder()
@@ -102,7 +104,7 @@ class FirmwareUploader(
 
         return@withContext when (board.family) {
             PlatformFamily.ARDUINO_AVR -> uploadAvr(board, artifactFile, deviceId, ::emit)
-            PlatformFamily.ESP32 -> uploadEsp32Slip(board, artifactFile, deviceId, ::emit)
+            PlatformFamily.ESP32 -> uploadEsp32(board, artifactFile, allArtifacts, deviceId, flashBaud, ::emit)
         }
     }
 
@@ -353,130 +355,89 @@ class FirmwareUploader(
         }
     }
 
-    private suspend fun uploadEsp32Slip(
+    /** Flash offset of the 2nd-stage bootloader differs between ESP32 generations. */
+    private fun bootloaderOffset(mcu: String): Int = when (mcu.lowercase()) {
+        "esp32", "esp32s2" -> 0x1000
+        "esp32p4" -> 0x2000
+        else -> 0x0 // esp32s3, esp32c3, esp32c6, esp32h2
+    }
+
+    private class FlashImage(val name: String, val offset: Int, val data: ByteArray)
+
+    /**
+     * Flashes bootloader + partition table + boot_app0 + application (what the Arduino IDE / esptool does),
+     * not just the app, so a board that was blank or had a different layout boots correctly.
+     */
+    private fun uploadEsp32(
         board: BoardSpec,
-        binFile: File,
+        appFile: File,
+        artifacts: List<BuildArtifact>,
         deviceId: Int,
+        flashBaud: Int?,
         emit: (String, Float?) -> Unit,
     ): UploadResult {
-        val fwBytes = binFile.readBytes()
+        val images = mutableListOf<FlashImage>()
+        fun addFile(label: String, offset: Int, f: File?) {
+            if (f != null && f.isFile && f.length() > 0) images.add(FlashImage(label, offset, f.readBytes()))
+        }
+        val mcu = board.mcu.lowercase()
+        addFile("bootloader", bootloaderOffset(mcu), artifacts.firstOrNull { it.format == "BOOTLOADER" }?.let { File(it.absolutePath) })
+        addFile("partition table", 0x8000, artifacts.firstOrNull { it.format == "PARTITIONS" }?.let { File(it.absolutePath) })
+        addFile("boot_app0", 0xE000, File(appFile.parentFile, "boot_app0.bin"))
+        addFile("application", 0x10000, appFile)
+        if (images.none { it.name == "application" }) {
+            return UploadResult(false, "The application image ${appFile.name} is empty. Build the project again.", "")
+        }
+
         val log = StringBuilder()
+        fun record(msg: String, p: Float? = null) {
+            if (msg.isNotBlank()) log.appendLine(msg)
+            emit(msg, p)
+        }
+        if (images.size < 4) {
+            record("Note: only ${images.joinToString { it.name }} found in the build output.", null)
+        }
+
         val conn = usbManager.openConnection(deviceId, 115200).getOrElse {
-            return UploadResult(false, it.message ?: "Cannot open ESP32 serial port", "")
+            return UploadResult(false, it.message ?: "Cannot open the USB serial port", "")
         }
-
-        fun slipEncode(payload: ByteArray): ByteArray {
-            val out = ByteArrayOutputStream(payload.size + 8)
-            out.write(0xC0)
-            for (b in payload) {
-                when (b.toInt() and 0xFF) {
-                    0xC0 -> { out.write(0xDB); out.write(0xDC) }
-                    0xDB -> { out.write(0xDB); out.write(0xDD) }
-                    else -> out.write(b.toInt() and 0xFF)
-                }
-            }
-            out.write(0xC0)
-            return out.toByteArray()
-        }
-
-        fun slipCommand(op: Int, data: ByteArray, checksum: Int = 0): ByteArray {
-            val pkt = ByteArray(8 + data.size)
-            pkt[0] = 0x00
-            pkt[1] = op.toByte()
-            pkt[2] = (data.size and 0xFF).toByte()
-            pkt[3] = ((data.size shr 8) and 0xFF).toByte()
-            pkt[4] = (checksum and 0xFF).toByte()
-            pkt[5] = ((checksum shr 8) and 0xFF).toByte()
-            pkt[6] = ((checksum shr 16) and 0xFF).toByte()
-            pkt[7] = ((checksum shr 24) and 0xFF).toByte()
-            System.arraycopy(data, 0, pkt, 8, data.size)
-            return slipEncode(pkt)
-        }
-
-        fun putU32LE(arr: ByteArray, off: Int, v: Int) {
-            arr[off] = (v and 0xFF).toByte()
-            arr[off + 1] = ((v shr 8) and 0xFF).toByte()
-            arr[off + 2] = ((v shr 16) and 0xFF).toByte()
-            arr[off + 3] = ((v shr 24) and 0xFF).toByte()
-        }
-
+        val loader = EspRomLoader(conn, mcu) { record(it) }
         try {
-            // Classic esptool DTR/RTS ROM download sequence
-            emit("Triggering ESP32 ROM Download Mode (EN/IO0)...", 0.08f)
-            conn.setDtrRts(dtr = false, rts = true)
-            delay(100)
-            conn.setDtrRts(dtr = true, rts = false)
-            delay(50)
-            conn.setDtrRts(dtr = false, rts = false)
-            conn.purgeRx()
-
-            // SYNC (0x08): 0x07 0x07 0x12 0x20 + 32x 0x55
-            val syncData = ByteArray(36) { idx ->
-                when (idx) {
-                    0, 1 -> 0x07
-                    2 -> 0x12
-                    3 -> 0x20
-                    else -> 0x55
-                }
+            record("Connecting to ${board.name}...", 0.03f)
+            if (!loader.connect()) {
+                return UploadResult(
+                    false,
+                    "Could not enter download mode. Hold the BOOT button, tap EN/RESET, release BOOT, then press Upload again. " +
+                        "Also make sure the USB cable carries data (not charge-only).",
+                    log.toString(),
+                )
             }
-            var synced = false
-            repeat(6) {
-                conn.write(slipCommand(0x08, syncData))
-                val rx = readExact(conn, 12, 250)
-                if (rx.isNotEmpty() && rx.any { it == 0xC0.toByte() }) {
-                    synced = true
-                    return@repeat
-                }
-                delay(80)
-            }
-            if (!synced) {
-                return UploadResult(false, "ESP32 ROM bootloader SYNC failed. Hold BOOT button if auto-reset is unavailable.", log.toString())
-            }
-            emit("ESP32 ROM bootloader synchronized", 0.2f)
-
-            // SPI_ATTACH (0x0D)
-            conn.write(slipCommand(0x0D, ByteArray(8)))
-            readExact(conn, 16, 300)
-
-            val blockSize = 1024
-            val numBlocks = (fwBytes.size + blockSize - 1) / blockSize
-            val beginData = ByteArray(16)
-            putU32LE(beginData, 0, fwBytes.size)
-            putU32LE(beginData, 4, numBlocks)
-            putU32LE(beginData, 8, blockSize)
-            putU32LE(beginData, 12, 0x10000) // Application offset
-            conn.write(slipCommand(0x02, beginData))
-            readExact(conn, 16, 1500)
-
-            for (seq in 0 until numBlocks) {
-                val off = seq * blockSize
-                val chunk = ByteArray(blockSize) { idx ->
-                    if (off + idx < fwBytes.size) fwBytes[off + idx] else 0xFF.toByte()
-                }
-                var cksum = 0xEF
-                for (b in chunk) cksum = cksum xor (b.toInt() and 0xFF)
-                val dataHdr = ByteArray(16 + blockSize)
-                putU32LE(dataHdr, 0, blockSize)
-                putU32LE(dataHdr, 4, seq)
-                putU32LE(dataHdr, 8, 0)
-                putU32LE(dataHdr, 12, 0)
-                System.arraycopy(chunk, 0, dataHdr, 16, blockSize)
-                conn.write(slipCommand(0x03, dataHdr, cksum))
-                val ack = readExact(conn, 16, 800)
-                if (ack.isEmpty()) {
-                    return UploadResult(false, "ESP32 FLASH_DATA timeout at block $seq/$numBlocks", log.toString())
-                }
-                val pct = 0.2f + ((seq + 1).toFloat() / numBlocks.toFloat()) * 0.75f
-                emit("Flashing ${board.mcu}: block ${seq + 1}/$numBlocks", pct)
+            record("Connected to the ESP32 ROM bootloader", 0.12f)
+            loader.spiAttach()
+            if (flashBaud != null && flashBaud > 115200 && !loader.isNativeUsb) {
+                record("Switching the link to $flashBaud baud...", 0.13f)
+                loader.changeBaud(flashBaud)
             }
 
-            // FLASH_END (0x04) reboot=1
-            val endData = ByteArray(4)
-            putU32LE(endData, 0, 0)
-            conn.write(slipCommand(0x04, endData))
-            readExact(conn, 16, 400)
-            emit("ESP32 flash complete (${fwBytes.size} bytes)", 1.0f)
-            return UploadResult(true, "Uploaded ${fwBytes.size} bytes via ESP32 SLIP ROM bootloader", log.toString(), fwBytes.size)
+            val total = images.sumOf { it.data.size }.coerceAtLeast(1)
+            var done = 0
+            for (img in images) {
+                record("Writing ${img.name}: ${img.data.size} bytes at 0x${img.offset.toString(16)}", 0.15f + 0.80f * done / total)
+                loader.flash(img.data, img.offset) { block, blocks ->
+                    if (block % 8 == 0 || block == blocks) {
+                        val pct = 0.15f + 0.80f * (done + img.data.size.toLong() * block / blocks).toFloat() / total
+                        emit("", pct)
+                    }
+                }
+                done += img.data.size
+            }
+            loader.flashEnd()
+            loader.hardReset()
+            record("Upload complete. The board is restarting and runs the new firmware.", 1.0f)
+            return UploadResult(true, "Uploaded $total bytes (${images.joinToString { it.name }})", log.toString(), total)
+        } catch (e: EspRomLoader.RomException) {
+            record(e.message ?: "Upload failed")
+            return UploadResult(false, e.message ?: "Upload failed", log.toString())
         } catch (t: Throwable) {
             return UploadResult(false, "ESP32 upload failed: ${t.message}", log.toString())
         } finally {
