@@ -56,6 +56,11 @@ object EspImageValidator {
         if (expectedChipId != null && chip != expectedChipId) {
             return "it was built for chip id 0x%04X but this board needs 0x%04X".format(chip, expectedChipId)
         }
+        val maxRevFull = u8(data, 17) or (u8(data, 18) shl 8)
+        if (chip == 0x0000 && maxRevFull in 1..299) {
+            return "it only allows ESP32 chip revisions up to v${maxRevFull / 100}.${"%02d".format(maxRevFull % 100)}, " +
+                "so newer chips (v3.x) refuse to boot it"
+        }
         val hashAppended = u8(data, 23) == 1
         var pos = 24
         var checksum = 0xEF
