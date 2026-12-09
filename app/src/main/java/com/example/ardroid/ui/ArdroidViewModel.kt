@@ -4,7 +4,11 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ardroid.boardmanager.BoardOptions
+import com.example.ardroid.boardmanager.BoardOptionsState
+import com.example.ardroid.boardmanager.BoardOptionsStore
 import com.example.ardroid.boardmanager.BoardRepository
+import com.example.ardroid.boardmanager.BoardsTxtParser
 import com.example.ardroid.compiler.CompilerEngine
 import com.example.ardroid.core.model.BoardPackageInfo
 import com.example.ardroid.core.model.BoardSpec
@@ -34,6 +38,7 @@ import com.example.ardroid.toolchain.ToolchainManager
 import com.example.ardroid.uploader.FirmwareUploader
 import com.example.ardroid.uploader.UploadResult
 import com.example.ardroid.usb.UsbSerialManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,6 +47,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class ArdroidViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -251,6 +258,70 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
             refreshStorageSummary()
             _snackbarMessage.value = "Deleted ${project.name}"
         }
+    }
+
+    // --- Board options (PSRAM, flash size, partition scheme, CPU frequency, ...) ---
+
+    private val _boardOptions = MutableStateFlow<BoardOptionsState?>(null)
+    val boardOptions: StateFlow<BoardOptionsState?> = _boardOptions.asStateFlow()
+
+    /** Opens the options dialog for the active project's board, built from the installed core's boards.txt. */
+    fun openBoardOptions() {
+        val proj = _activeProject.value ?: return
+        val board = boardRepo.getBoardById(proj.targetBoardId) ?: return
+        viewModelScope.launch {
+            val state = withContext(Dispatchers.IO) {
+                val boardsTxt = boardRepo.findInstalledPlatformTxt(board.packageId)
+                    ?.parentFile?.let { File(it, "boards.txt") }?.takeIf { it.isFile }
+                    ?: return@withContext null
+                val kv = BoardsTxtParser.parseKeyValueFile(boardsTxt.readText())
+                val menus = BoardOptions.parseMenus(kv, board.id.substringAfterLast(':'))
+                if (menus.isEmpty()) {
+                    null
+                } else {
+                    val saved = BoardOptionsStore.load(File(proj.rootPath), board.id)
+                    BoardOptionsState(board.name, menus, BoardOptions.resolveSelections(menus, saved))
+                }
+            }
+            if (state == null) {
+                _snackbarMessage.value = "No configurable options for ${board.name} (install its board package first)"
+            } else {
+                _boardOptions.value = state
+            }
+        }
+    }
+
+    fun dismissBoardOptions() {
+        _boardOptions.value = null
+    }
+
+    fun saveBoardOptions(selections: Map<String, String>) {
+        val proj = _activeProject.value ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                BoardOptionsStore.save(File(proj.rootPath), proj.targetBoardId, selections)
+            }
+            _boardOptions.value = null
+            _snackbarMessage.value = "Board options saved"
+        }
+    }
+
+    /** Upload baud rate chosen in the board options (e.g. "Upload Speed: 921600"), if any. */
+    private fun boardWithChosenUploadSpeed(proj: ProjectEntity, board: BoardSpec): BoardSpec {
+        return runCatching {
+            val boardKey = board.id.substringAfterLast(':')
+            val saved = BoardOptionsStore.load(File(proj.rootPath), board.id)
+            if (saved.isEmpty()) return board
+            val boardsTxt = boardRepo.findInstalledPlatformTxt(board.packageId)
+                ?.parentFile?.let { File(it, "boards.txt") }?.takeIf { it.isFile } ?: return board
+            val kv = BoardOptions.effectiveKv(
+                BoardsTxtParser.parseKeyValueFile(boardsTxt.readText()),
+                boardKey,
+                saved,
+            )
+            val speed = kv["$boardKey.upload.speed"]?.trim()?.toIntOrNull()
+            if (speed != null && speed > 0) board.copy(uploadSpeed = speed) else board
+        }.getOrDefault(board)
     }
 
     fun selectProjectBoard(board: BoardSpec) {
@@ -503,7 +574,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
 
     fun uploadLastBuild(picoMountTreeUri: Uri? = null) {
         val proj = _activeProject.value ?: return
-        val board = boardRepo.getBoardById(proj.targetBoardId) ?: return
+        val board = boardRepo.getBoardById(proj.targetBoardId)?.let { boardWithChosenUploadSpeed(proj, it) } ?: return
         val artifact = _lastBuildResult.value?.artifacts?.firstOrNull { it.isValid }
         if (artifact == null) {
             _snackbarMessage.value = "No valid compiled firmware artifact (.hex/.bin/.uf2) ready to upload."
