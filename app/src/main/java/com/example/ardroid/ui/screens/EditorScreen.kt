@@ -3,7 +3,9 @@ package com.example.ardroid.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -43,6 +48,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Warning
@@ -58,11 +64,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +78,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -139,6 +150,7 @@ fun EditorScreen(
     var showSearchBar by remember { mutableStateOf(false) }
     var showExplorerSheet by remember { mutableStateOf(false) }
     var showConsoleSheet by remember { mutableStateOf(false) }
+    var consoleExpanded by remember { mutableStateOf(false) }
     var showNewFileDialog by remember { mutableStateOf<Boolean?>(null) } // true=dir, false=file
 
     val picoTreeLauncher = rememberLauncherForActivityResult(
@@ -363,19 +375,27 @@ fun EditorScreen(
 
                     // Center Editor + Bottom Console
                     Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            CodeEditorPane(
-                                tab = activeTab,
-                                settings = settings,
-                                onUpdateCode = onUpdateCode,
-                                onToggleFold = onToggleFold,
-                            )
+                        // When the console is expanded it takes over the whole centre pane.
+                        if (!consoleExpanded) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                CodeEditorPane(
+                                    tab = activeTab,
+                                    settings = settings,
+                                    onUpdateCode = onUpdateCode,
+                                    onToggleFold = onToggleFold,
+                                )
+                            }
+                            HorizontalDivider()
                         }
-                        HorizontalDivider()
-                        Box(modifier = Modifier.height(210.dp).fillMaxWidth()) {
+                        Box(
+                            modifier = (if (consoleExpanded) Modifier.weight(1f) else Modifier.height(210.dp))
+                                .fillMaxWidth(),
+                        ) {
                             BuildConsolePane(
                                 liveLog = liveBuildLog,
                                 buildResult = lastBuildResult,
+                                expanded = consoleExpanded,
+                                onToggleExpand = { consoleExpanded = !consoleExpanded },
                                 onDiagnosticClick = { file, line ->
                                     val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
                                     if (match != null) onOpenTab(match.relativePath)
@@ -450,11 +470,15 @@ fun EditorScreen(
     }
 
     if (showConsoleSheet) {
-        ModalBottomSheet(onDismissRequest = { showConsoleSheet = false }) {
-            Box(modifier = Modifier.height(380.dp)) {
+        val consoleSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+        ModalBottomSheet(onDismissRequest = { showConsoleSheet = false }, sheetState = consoleSheetState) {
+            Box(modifier = Modifier.height(if (consoleExpanded) screenHeight * 0.85f else 380.dp)) {
                 BuildConsolePane(
                     liveLog = liveBuildLog,
                     buildResult = lastBuildResult,
+                    expanded = consoleExpanded,
+                    onToggleExpand = { consoleExpanded = !consoleExpanded },
                     onDiagnosticClick = { file, _ ->
                         val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
                         if (match != null) {
@@ -723,12 +747,44 @@ private fun FileExplorerPane(
     }
 }
 
+private val ERROR_LINE_REGEX = Regex(
+    """(?i)\berror\b|undefined reference|multiple definition|\bfailed\b|\bfatal\b|cannot |no such file|not supported|in function"""
+)
+
+/** Compiler/linker error lines from the raw log plus parsed error diagnostics, de-duplicated, as plain text. */
+private fun extractErrorText(liveLog: String, buildResult: BuildResult?): String {
+    val fromLog = liveLog.lineSequence().filter { ERROR_LINE_REGEX.containsMatchIn(it) }.toList()
+    val fromDiagnostics = buildResult?.diagnostics.orEmpty()
+        .filter { it.severity == DiagnosticSeverity.ERROR }
+        .map { "${it.file}:${it.line}:${it.column}: error: ${it.message}" }
+        .filter { d -> fromLog.none { it.contains(d.substringAfter("error: ")) } }
+    val all = fromLog + fromDiagnostics
+    // No recognisable error lines (e.g. a crash): fall back to the end of the log, where the cause usually is.
+    return if (all.isEmpty()) liveLog.lineSequence().toList().takeLast(40).joinToString("\n") else all.joinToString("\n")
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BuildConsolePane(
     liveLog: String,
     buildResult: BuildResult?,
     onDiagnosticClick: (String, Int) -> Unit,
+    expanded: Boolean = false,
+    onToggleExpand: (() -> Unit)? = null,
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copiedLabel by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedLabel) {
+        if (copiedLabel != null) {
+            kotlinx.coroutines.delay(1500)
+            copiedLabel = null
+        }
+    }
+    fun copy(text: String, label: String) {
+        clipboard.setText(AnnotatedString(text))
+        copiedLabel = label
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -745,15 +801,54 @@ private fun BuildConsolePane(
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TextButton(
+                onClick = { copy(liveLog, "Log copied") },
+                enabled = liveLog.isNotBlank(),
+                modifier = Modifier.testTag("copy_console_all"),
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Copy all", style = MaterialTheme.typography.labelMedium)
+            }
+            TextButton(
+                onClick = { copy(extractErrorText(liveLog, buildResult), "Errors copied") },
+                enabled = liveLog.isNotBlank() || (buildResult?.diagnostics?.isNotEmpty() == true),
+                modifier = Modifier.testTag("copy_console_errors"),
+            ) {
+                Icon(Icons.Default.Error, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Copy errors", style = MaterialTheme.typography.labelMedium)
+            }
+            Spacer(Modifier.weight(1f))
+            copiedLabel?.let {
+                Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+            }
+            if (onToggleExpand != null) {
+                IconButton(onClick = onToggleExpand, modifier = Modifier.testTag("toggle_console_expand")) {
+                    Icon(
+                        if (expanded) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
+                        contentDescription = if (expanded) "Collapse console" else "Expand console",
+                    )
+                }
+            }
+        }
 
         if (buildResult != null && buildResult.diagnostics.isNotEmpty()) {
-            LazyColumn(modifier = Modifier.height(72.dp)) {
+            LazyColumn(modifier = Modifier.heightIn(max = if (expanded) 180.dp else 72.dp)) {
                 items(buildResult.diagnostics) { diag ->
+                    val line = "${diag.file}:${diag.line}: ${diag.message}"
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onDiagnosticClick(diag.file, diag.line) }
+                            .combinedClickable(
+                                onClick = { onDiagnosticClick(diag.file, diag.line) },
+                                onLongClick = { copy(line, "Line copied") },
+                            )
                             .padding(vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -765,9 +860,9 @@ private fun BuildConsolePane(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "${diag.file}:${diag.line}: ${diag.message}",
+                            text = line,
                             style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -777,20 +872,22 @@ private fun BuildConsolePane(
         }
 
         val consoleScroll = rememberScrollState()
-        Text(
-            text = liveLog.ifBlank { "Press Compile to run the local ARDROID build pipeline." },
-            style = TextStyle(
-                fontFamily = MonoFontFamily,
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(consoleScroll)
-                .testTag("build_console_output"),
-        )
+        // Selectable: long-press and drag to copy any part of the log.
+        SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Text(
+                text = liveLog.ifBlank { "Press Compile to run the local ARDROID build pipeline." },
+                style = TextStyle(
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(consoleScroll)
+                    .testTag("build_console_output"),
+            )
+        }
     }
 }
 
