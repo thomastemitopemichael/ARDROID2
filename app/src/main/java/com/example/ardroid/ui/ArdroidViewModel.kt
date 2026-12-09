@@ -544,7 +544,8 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 board = board,
                 customToolchainDir = settings.value.customToolchainDir,
             ) { line ->
-                _liveBuildLog.value = _liveBuildLog.value + line + "\n"
+                val shown = if (settings.value.showCompileStages) com.example.ardroid.compiler.BuildStages.translate(line) ?: line else line
+                _liveBuildLog.value = _liveBuildLog.value + shown + "\n"
             }
             _lastBuildResult.value = result
             _isBuilding.value = false

@@ -441,6 +441,7 @@ fun ArdroidApp(
                                         onSetLineNumbers = { v -> scope.launch { viewModel.settingsRepo.setShowLineNumbers(v) } },
                                         onSetAutoSave = { v -> scope.launch { viewModel.settingsRepo.setAutoSave(v) } },
                                         onSetAutoIndent = { v -> scope.launch { viewModel.settingsRepo.setAutoIndent(v) } },
+                                        onSetShowCompileStages = { v -> scope.launch { viewModel.settingsRepo.setShowCompileStages(v) } },
                                         onSetCustomToolchainDir = { path ->
                                             scope.launch {
                                                 viewModel.settingsRepo.setCustomToolchainDir(path)
