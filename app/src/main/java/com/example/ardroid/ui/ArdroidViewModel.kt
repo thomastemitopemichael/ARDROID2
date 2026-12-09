@@ -36,6 +36,7 @@ import com.example.ardroid.toolchain.Api36ExecutionPocReport
 import com.example.ardroid.toolchain.EnvironmentCapabilityReport
 import com.example.ardroid.toolchain.ToolchainManager
 import com.example.ardroid.uploader.FirmwareUploader
+import com.example.ardroid.uploader.UploadUiState
 import com.example.ardroid.uploader.UploadResult
 import com.example.ardroid.usb.UsbSerialManager
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -572,17 +574,52 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         _liveBuildLog.value += "\n[STOPPED] Compilation aborted.\n"
     }
 
+    private val _uploadUi = MutableStateFlow<UploadUiState?>(null)
+    val uploadUi: StateFlow<UploadUiState?> = _uploadUi.asStateFlow()
+
+    fun dismissUploadDialog() {
+        if (!_isUploading.value) _uploadUi.value = null
+    }
+
     fun uploadLastBuild(picoMountTreeUri: Uri? = null) {
         val proj = _activeProject.value ?: return
-        val board = boardRepo.getBoardById(proj.targetBoardId)?.let { boardWithChosenUploadSpeed(proj, it) } ?: return
-        val artifact = _lastBuildResult.value?.artifacts?.firstOrNull { it.isValid }
+        val baseBoard = boardRepo.getBoardById(proj.targetBoardId) ?: return
+        val board = boardWithChosenUploadSpeed(proj, baseBoard)
+        // Only a speed the user picked in the board options is used for flashing; otherwise the safe default.
+        val flashBaud = board.uploadSpeed.takeIf { it != baseBoard.uploadSpeed }
+        val isPico = board.family == PlatformFamily.RP_PICO || board.family == PlatformFamily.RP_PICO2
+
+        val artifacts = _lastBuildResult.value?.artifacts.orEmpty()
+        // The result also lists partition table / bootloader / ELF; the thing to flash is the firmware image.
+        val artifact = if (isPico) {
+            artifacts.firstOrNull { it.isValid && it.format == "UF2" }
+        } else {
+            artifacts.firstOrNull { it.isValid && it.format in setOf("BIN", "IHEX", "UF2") }
+        }
         if (artifact == null) {
-            _snackbarMessage.value = "No valid compiled firmware artifact (.hex/.bin/.uf2) ready to upload."
+            _snackbarMessage.value = "Nothing to upload yet. Tap Compile first and wait for it to succeed."
             return
         }
         if (_isUploading.value) return
+
+        if (!isPico) {
+            val dev = usbDevices.value.firstOrNull { it.deviceId == selectedUsbDeviceId.value }
+            if (dev == null) {
+                _snackbarMessage.value = "No USB board found. Connect it with a USB OTG cable, then tap the USB chip."
+                return
+            }
+            if (!dev.hasPermission) {
+                usbManager.requestPermission(dev.deviceId)
+                _snackbarMessage.value = "Allow USB access in the Android prompt, then tap Upload again."
+                return
+            }
+        }
+
+        // The Serial Monitor would keep the port open and block the flasher.
+        if (serialConnected.value) serialMonitor.disconnect()
         _isUploading.value = true
         _uploadProgress.value = 0f
+        _uploadUi.value = UploadUiState(boardName = board.name, stage = "Starting upload...")
 
         viewModelScope.launch {
             val res = uploader.uploadFirmware(
@@ -590,12 +627,29 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 artifact = artifact,
                 deviceId = selectedUsbDeviceId.value,
                 picoMountTreeUri = picoMountTreeUri,
+                allArtifacts = artifacts,
+                flashBaud = flashBaud,
             ) { pct, msg ->
                 _uploadProgress.value = pct
-                _liveBuildLog.value += "[UPLOAD] $msg\n"
+                _uploadUi.update { st ->
+                    st?.copy(
+                        progress = pct,
+                        stage = msg.ifBlank { st.stage },
+                        log = if (msg.isBlank()) st.log else (st.log + msg).takeLast(200),
+                    )
+                }
+                if (msg.isNotBlank()) _liveBuildLog.value += "[UPLOAD] $msg\n"
             }
             _lastUploadResult.value = res
             _isUploading.value = false
+            _uploadUi.update { st ->
+                st?.copy(
+                    finished = true,
+                    success = res.success,
+                    message = res.message,
+                    progress = if (res.success) 1f else st.progress,
+                )
+            }
             _snackbarMessage.value = res.message
         }
     }
