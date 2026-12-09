@@ -161,6 +161,8 @@ fun EditorScreen(
     onRefreshUsb: () -> Unit = {},
     onSelectUsb: (Int) -> Unit = {},
     onRequestUsbPermission: (Int) -> Unit = {},
+    exportItems: List<com.example.ardroid.uploader.FirmwareExporter.ExportItem> = emptyList(),
+    onExport: (com.example.ardroid.uploader.FirmwareExporter.ExportItem, Uri) -> Unit = { _, _ -> },
 ) {
     if (project == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -458,6 +460,8 @@ fun EditorScreen(
                                 buildResult = lastBuildResult,
                                 expanded = consoleExpanded,
                                 onToggleExpand = { consoleExpanded = !consoleExpanded },
+                                exportItems = exportItems,
+                                onExport = onExport,
                                 onDiagnosticClick = { file, line ->
                                     val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
                                     if (match != null) onOpenTab(match.relativePath)
@@ -578,6 +582,8 @@ fun EditorScreen(
                     buildResult = lastBuildResult,
                     expanded = consoleExpanded,
                     onToggleExpand = { consoleExpanded = !consoleExpanded },
+                    exportItems = exportItems,
+                    onExport = onExport,
                     onDiagnosticClick = { file, _ ->
                         val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
                         if (match != null) {
@@ -926,7 +932,18 @@ private fun BuildConsolePane(
     onDiagnosticClick: (String, Int) -> Unit,
     expanded: Boolean = false,
     onToggleExpand: (() -> Unit)? = null,
+    exportItems: List<com.example.ardroid.uploader.FirmwareExporter.ExportItem> = emptyList(),
+    onExport: (com.example.ardroid.uploader.FirmwareExporter.ExportItem, Uri) -> Unit = { _, _ -> },
 ) {
+    var exportMenuOpen by remember { mutableStateOf(false) }
+    var pendingExport by remember { mutableStateOf<com.example.ardroid.uploader.FirmwareExporter.ExportItem?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val item = pendingExport
+        if (uri != null && item != null) onExport(item, uri)
+        pendingExport = null
+    }
     val clipboard = LocalClipboardManager.current
     var copiedLabel by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(copiedLabel) {
@@ -978,6 +995,32 @@ private fun BuildConsolePane(
                 Icon(Icons.Default.Error, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Copy errors", style = MaterialTheme.typography.labelMedium)
+            }
+            Box {
+                TextButton(
+                    onClick = { exportMenuOpen = true },
+                    enabled = exportItems.isNotEmpty(),
+                    modifier = Modifier.testTag("export_binary"),
+                ) {
+                    Text("Export", style = MaterialTheme.typography.labelMedium)
+                }
+                DropdownMenu(expanded = exportMenuOpen, onDismissRequest = { exportMenuOpen = false }) {
+                    exportItems.forEach { item ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(item.label, style = MaterialTheme.typography.bodyMedium)
+                                    Text(item.detail, style = MaterialTheme.typography.labelSmall)
+                                }
+                            },
+                            onClick = {
+                                exportMenuOpen = false
+                                pendingExport = item
+                                exportLauncher.launch(item.fileName)
+                            },
+                        )
+                    }
+                }
             }
             Spacer(Modifier.weight(1f))
             copiedLabel?.let {
