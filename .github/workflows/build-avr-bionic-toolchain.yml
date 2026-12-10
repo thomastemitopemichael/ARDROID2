@@ -1,0 +1,92 @@
+name: Build AVR Bionic Toolchain (Android ARM64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-avr-bionic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      GCC_V: "14.2.0"
+      BINUTILS_V: "2.43.1"
+      LIBC_V: "2.2.1"
+      API: "24"
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex texinfo curl xz-utils bzip2
+
+      - name: Download sources
+        run: |
+          mkdir -p /tmp/src && cd /tmp/src
+          curl -fSL https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_V.tar.xz | tar -xJ
+          curl -fSL https://ftp.gnu.org/gnu/gcc/gcc-$GCC_V/gcc-$GCC_V.tar.xz | tar -xJ
+          curl -fSL https://github.com/avrdudes/avr-libc/releases/download/avr-libc-2_2_1-release/avr-libc-$LIBC_V.tar.bz2 | tar -xj
+          cd gcc-$GCC_V && ./contrib/download_prerequisites
+
+      - name: Build PC-side avr-gcc (needed to build the AVR libraries)
+        run: |
+          S=/tmp/stage1
+          mkdir -p /tmp/b1 && cd /tmp/b1
+          /tmp/src/binutils-$BINUTILS_V/configure --prefix=$S --target=avr --disable-nls --disable-werror
+          make -j$(nproc) && make install
+          export PATH=$S/bin:$PATH
+          mkdir -p /tmp/g1 && cd /tmp/g1
+          /tmp/src/gcc-$GCC_V/configure --prefix=$S --target=avr --enable-languages=c,c++ \
+            --disable-nls --disable-libssp --with-dwarf2
+          make -j$(nproc) all-gcc all-target-libgcc
+          make install-gcc install-target-libgcc
+
+      - name: Build avr-libc
+        run: |
+          export PATH=/tmp/stage1/bin:$PATH
+          mkdir -p /tmp/libc && cd /tmp/libc
+          /tmp/src/avr-libc-$LIBC_V/configure --prefix=/tmp/avr-toolchain --host=avr --build=x86_64-linux-gnu
+          make -j$(nproc) && make install
+
+      - name: Cross-build binutils and GCC to run on Android
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724" >/dev/null
+          N="$SDK_DIR/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "NDK_BIN=$N" >> "$GITHUB_ENV"
+          # GCC asks "$CC -print-multi-os-directory", which clang rejects.
+          for pair in "cc:clang" "cxx:clang++"; do
+            printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-print-multi-os-directory" ] && { echo .; exit 0; }; done\nexec %s "$@"\n' \
+              "$N/aarch64-linux-android$API-${pair#*:}" > /tmp/android-${pair%:*}
+            chmod +x /tmp/android-${pair%:*}
+          done
+          export PATH=/tmp/stage1/bin:$PATH
+          export CC=/tmp/android-cc CXX=/tmp/android-cxx
+          export AR=$N/llvm-ar RANLIB=$N/llvm-ranlib STRIP=$N/llvm-strip NM=$N/llvm-nm
+          export CC_FOR_BUILD=gcc CXX_FOR_BUILD=g++
+          export CFLAGS="-O2 -fPIE" CXXFLAGS="-O2 -fPIE"
+          export LDFLAGS="-pie -static-libstdc++ -Wl,-z,max-page-size=16384"
+          H="--build=x86_64-linux-gnu --host=aarch64-linux-android --target=avr --prefix=/tmp/avr-toolchain"
+          mkdir -p /tmp/b2 && cd /tmp/b2
+          /tmp/src/binutils-$BINUTILS_V/configure $H --disable-nls --disable-werror --disable-gdb --disable-gprofng
+          make -j$(nproc) MAKEINFO=true && make install MAKEINFO=true
+          mkdir -p /tmp/g2 && cd /tmp/g2
+          /tmp/src/gcc-$GCC_V/configure $H --enable-languages=c,c++ --disable-nls --disable-libssp \
+            --with-dwarf2 --enable-host-pie
+          make -j$(nproc) all-host MAKEINFO=true
+          make install-host MAKEINFO=true
+          # libgcc, headers and device-specs are AVR-side files: take them from the PC build.
+          mkdir -p /tmp/avr-toolchain/lib/gcc
+          cp -a /tmp/stage1/lib/gcc/. /tmp/avr-toolchain/lib/gcc/
+
+      - name: Verify and package
+        run: |
+          "$NDK_BIN/llvm-readelf" -h -l /tmp/avr-toolchain/bin/avr-g++ | tee /tmp/check.txt
+          grep -q "Machine:.*AArch64" /tmp/check.txt
+          grep -q "/system/bin/linker64" /tmp/check.txt
+          test -f /tmp/avr-toolchain/libexec/gcc/avr/$GCC_V/liblto_plugin.so
+          test -d /tmp/avr-toolchain/lib/gcc/avr/$GCC_V/device-specs
+          tar -cJf /tmp/ardroid-avr-gcc-android-arm64.tar.xz -C /tmp avr-toolchain
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: avr-gcc-aarch64-linux-android
+          path: /tmp/ardroid-avr-gcc-android-arm64.tar.xz
