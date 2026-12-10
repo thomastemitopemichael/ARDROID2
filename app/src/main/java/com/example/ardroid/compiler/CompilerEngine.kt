@@ -610,6 +610,14 @@ class CompilerEngine(
                     add(cCompiler.absolutePath)
                     if (board.family == PlatformFamily.ARDUINO_AVR) {
                         addAll(listOf("-mmcu=$avrMcu", "-Os", "-g"))
+                        // ld locates ldscripts/ relative to its real path; ours is a symlink into nativeLibraryDir,
+                        // so point it at the unpacked bundle explicitly ("cannot open linker script file ldscripts/avr5.xn").
+                        val avrLibDir = cCompiler.parentFile?.parentFile?.let { File(it, "avr/lib") }
+                        if (avrLibDir != null && File(avrLibDir, "ldscripts").isDirectory) {
+                            add("-Wl,-L${avrLibDir.absolutePath}")
+                        } else {
+                            emit("[WARN] avr/lib/ldscripts not found in the bundled toolchain (${avrLibDir?.absolutePath})")
+                        }
                     }
                     add("-Wl,--gc-sections")
                     add("-o")
