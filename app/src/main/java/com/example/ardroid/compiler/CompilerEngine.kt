@@ -853,10 +853,17 @@ class CompilerEngine(
         val flashMode = boardsKv["$boardKey.build.flash_mode"] ?: "dio"
         val flashFreq = boardsKv["$boardKey.build.flash_freq"] ?: "80m"
         val flashSize = boardsKv["$boardKey.build.flash_size"] ?: "${(board.flashKb / 1024).coerceAtLeast(4)}MB"
-        val bootMode = boardsKv["$boardKey.build.boot"] ?: "qio"
-        val bootFreq = boardsKv["$boardKey.build.boot_freq"] ?: flashFreq
+        val boardBootMode = boardsKv["$boardKey.build.boot"] ?: "qio"
+        val boardBootFreq = boardsKv["$boardKey.build.boot_freq"] ?: flashFreq
+        // The ROM reads the bootloader with the flash mode/clock written in ITS header. QIO @ 80 MHz is not reliable
+        // on every board (symptom: "load:0x...,len:-1599994334" + endless RTCWDT resets right after upload).
+        // Until the user chooses flash options, build the classic-ESP32 bootloader as DIO @ 40 MHz, which boots everywhere.
+        val safeBoot = savedBoardOptions.isEmpty() && mcu == "esp32"
+        val bootMode = if (safeBoot) "dio" else boardBootMode
+        val bootFreq = if (safeBoot) "40m" else boardBootFreq
+        if (safeBoot) emit("[BOOT] Using conservative DIO/40MHz bootloader (change Flash Mode/Frequency in Board options to override)")
         val psramType = boardsKv["$boardKey.build.psram_type"] ?: "qspi"
-        val requestedMemoryType = "${bootMode}_${psramType}"
+        val requestedMemoryType = "${boardBootMode}_${psramType}"
         val memoryType = if (File(sdkDir, requestedMemoryType).isDirectory) {
             requestedMemoryType
         } else {
