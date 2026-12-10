@@ -406,6 +406,9 @@ class ToolchainManager(
         if (candidates.any { it.startsWith("xtensa-") }) {
             BundledToolchain.install(context)?.let { return File(it, "bin/xtensa-esp-elf-g++") }
         }
+        if ("avr-g++" in candidates) {
+            BundledToolchain.installAvr(context)?.let { return File(it, "bin/avr-g++") }
+        }
         val searchDirs = buildSearchDirs(customToolchainDir)
         for (name in candidates) {
             findExecutableBinary(name, searchDirs)?.let { return it }

@@ -5,24 +5,28 @@ import android.system.Os
 import java.io.File
 import java.util.zip.ZipInputStream
 
-/** Xtensa compiler shipped in the APK: programs in nativeLibraryDir, data unpacked from assets. */
+/** Xtensa and AVR compilers shipped in the APK: programs in nativeLibraryDir, data unpacked from assets. */
 object BundledToolchain {
     fun root(context: Context) = File(context.filesDir, "xtensa-bundled")
 
+    fun install(context: Context): File? = unpack(context, "xtensa", "libxt_cc1plus.so")
+
+    fun installAvr(context: Context): File? = unpack(context, "avr", "libavr_cc1plus.so")
+
     @Synchronized
-    fun install(context: Context): File? {
+    private fun unpack(context: Context, name: String, probeLib: String): File? {
         val assets = context.assets
-        if (assets.list("")?.contains("xtensa-map.txt") != true) return null
+        if (assets.list("")?.contains("$name-map.txt") != true) return null
         val nativeDir = context.applicationInfo.nativeLibraryDir
-        if (!File(nativeDir, "libxt_cc1plus.so").exists()) return null
-        val root = root(context)
+        if (!File(nativeDir, probeLib).exists()) return null
+        val root = File(context.filesDir, "$name-bundled")
         val marker = File(root, ".installed")
         // nativeLibraryDir changes on every app update, so links are rebuilt then.
         if (marker.exists() && marker.readText() == nativeDir) return root
         root.deleteRecursively()
         root.mkdirs()
         val base = root.canonicalPath + File.separator
-        ZipInputStream(assets.open("xtensa-data.zip").buffered()).use { zip ->
+        ZipInputStream(assets.open("$name-data.zip").buffered()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 val out = File(root, entry.name)
@@ -35,7 +39,7 @@ object BundledToolchain {
                 }
             }
         }
-        assets.open("xtensa-map.txt").bufferedReader().forEachLine { line ->
+        assets.open("$name-map.txt").bufferedReader().forEachLine { line ->
             val (path, lib) = line.split(" ")
             val link = File(root, path)
             link.parentFile?.mkdirs()
