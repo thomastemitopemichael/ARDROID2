@@ -1130,15 +1130,45 @@ class CompilerEngine(
 
         val coreObjDir = File(buildOutDir, "core_obj").apply { mkdirs() }
         val coreObjs = mutableListOf<File>()
-        emit("[CORE] Compiling ${coreSources.size} ESP32 core & variant source file(s)...")
-        for ((idx, src) in coreSources.withIndex()) {
-            val obj = File(coreObjDir, "core_${idx}_${src.name}.o")
-            if (!compileSingleUnit(src, obj)) return false
-            coreObjs.add(obj)
+        val coreArchive = File(buildOutDir, "core.a")
+
+        // The core only changes when the board, its options, the toolchain or the core sources change, so the
+        // archive is cached across builds (and across projects that use the same board options).
+        val coreCacheRoot = File(storage.rootDir, "core_cache")
+        val coreKey = run {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            fun feed(v: String) { md.update(v.toByteArray()); md.update(0) }
+            feed(board.id); feed(compilerExec.absolutePath); feed(compilerExec.length().toString())
+            feed(compilerExec.lastModified().toString())
+            dynConfigFlag?.let { flag ->
+                feed(flag)
+                File(flag.removePrefix("@")).takeIf { it.isFile }?.let { feed(it.readText()) }
+            }
+            extraBoardDefines.forEach { feed(it) }
+            commonIncAndSdkFlags.forEach { feed(it) }
+            for (f in listOf("flags/c_flags", "flags/cpp_flags", "flags/S_flags")) {
+                File(sdkDir, f).takeIf { it.isFile }?.let { feed(it.readText()) }
+            }
+            coreSources.forEach { feed(it.absolutePath); feed(it.length().toString()); feed(it.lastModified().toString()) }
+            md.digest().joinToString("") { "%02x".format(it) }.take(24)
+        }
+        val cachedCore = File(File(coreCacheRoot, coreKey), "core.a")
+        val coreFromCache = cachedCore.isFile && cachedCore.length() > 0
+        if (coreFromCache) {
+            cachedCore.copyTo(coreArchive, overwrite = true)
+            cachedCore.parentFile?.setLastModified(System.currentTimeMillis())
+            emit("[CORE] Using cached core (${coreSources.size} files, ${cachedCore.length() / 1024} KB) - skipping core compile")
+        } else {
+            emit("[CORE] Compiling ${coreSources.size} ESP32 core & variant source file(s)...")
+            for ((idx, src) in coreSources.withIndex()) {
+                val obj = File(coreObjDir, "core_${idx}_${src.name}.o")
+                if (!compileSingleUnit(src, obj)) return false
+                coreObjs.add(obj)
+            }
         }
 
-        val coreArchive = File(buildOutDir, "core.a")
-        if (arTool != null && coreObjs.isNotEmpty()) {
+        if (!coreFromCache && arTool != null && coreObjs.isNotEmpty()) {
+            coreArchive.delete()
             emit("[AR] Archiving core.a (${coreObjs.size} objects) using ${arTool.name}...")
             for (batch in coreObjs.chunked(24)) {
                 val arCmd = buildList {
@@ -1151,6 +1181,15 @@ class CompilerEngine(
                 if (arRc != 0) {
                     emit("[ERROR] Archiver failed creating core.a (exit=$arRc)")
                     return false
+                }
+            }
+         }
+            if (coreArchive.isFile && coreArchive.length() > 0) {
+                runCatching {
+                    val dest = File(File(coreCacheRoot, coreKey).apply { mkdirs() }, "core.a")
+                    coreArchive.copyTo(dest, overwrite = true)
+                    coreCacheRoot.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.lastModified() }
+                        ?.drop(4)?.forEach { it.deleteRecursively() }
                 }
             }
         }
