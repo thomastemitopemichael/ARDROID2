@@ -610,11 +610,26 @@ class CompilerEngine(
                     add(cCompiler.absolutePath)
                     if (board.family == PlatformFamily.ARDUINO_AVR) {
                         addAll(listOf("-mmcu=$avrMcu", "-Os", "-g"))
-                        // ld locates ldscripts/ relative to its real path; ours is a symlink into nativeLibraryDir,
-                        // so point it at the unpacked bundle explicitly ("cannot open linker script file ldscripts/avr5.xn").
+                        // ld locates its default script (ldscripts/<arch>.xn) relative to its real path; ours is a
+                        // symlink into nativeLibraryDir, so it looks in the wrong place and -L dirs are not searched for
+                        // the default script. Pass the script explicitly. <arch> is the multilib dir for this MCU.
                         val avrLibDir = cCompiler.parentFile?.parentFile?.let { File(it, "avr/lib") }
-                        if (avrLibDir != null && File(avrLibDir, "ldscripts").isDirectory) {
-                            add("-Wl,-L${avrLibDir.absolutePath}")
+                        val ldScriptsDir = avrLibDir?.let { File(it, "ldscripts") }
+                        if (ldScriptsDir != null && ldScriptsDir.isDirectory) {
+                            val mlOut = StringBuilder()
+                            runProcessStreaming(
+                                listOf(cCompiler.absolutePath, "-mmcu=$avrMcu", "-print-multi-directory"), projectRoot,
+                            ) { mlOut.appendLine(it) }
+                            val arch = mlOut.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+                                ?.substringBefore('/')?.takeIf { it != "." }
+                            val script = arch?.let { File(ldScriptsDir, "$it.xn") }
+                            if (script != null && script.isFile) {
+                                add("-Wl,-T,${script.absolutePath}")
+                                emit("[LD] linker script ${script.name}")
+                            } else {
+                                add("-Wl,-L${avrLibDir?.absolutePath}")
+                                emit("[WARN] no ldscripts/${arch ?: "<arch>"}.xn in ${ldScriptsDir.absolutePath}; found: ${ldScriptsDir.list()?.sorted()?.take(12)}")
+                            }
                         } else {
                             emit("[WARN] avr/lib/ldscripts not found in the bundled toolchain (${avrLibDir?.absolutePath})")
                         }
