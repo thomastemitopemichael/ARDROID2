@@ -101,6 +101,11 @@ import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
+import com.example.ardroid.editor.CodeFolding
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
@@ -277,22 +282,16 @@ fun EditorScreen(
                             },
                             modifier = Modifier.testTag("select_board_chip"),
                         )
-                        DropdownMenu(
-                            expanded = showBoardPicker,
-                            onDismissRequest = { showBoardPicker = false },
-                        ) {
-                            boards.forEach { b ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text("${b.name} (${b.mcu} \u2022 ${if (b.isDefinitionInstalled) "Core Installed" else "Catalog"})")
-                                    },
-                                    onClick = {
-                                        onSelectBoard(b)
-                                        showBoardPicker = false
-                                    },
-                                )
-                            }
-                        }
+                        GroupedBoardMenu(
+                            expandedMenu = showBoardPicker,
+                            boards = boards,
+                            activeBoard = activeBoard,
+                            onDismiss = { showBoardPicker = false },
+                            onSelect = { b ->
+                                onSelectBoard(b)
+                                showBoardPicker = false
+                            },
+                        )
                     }
 
                     // USB status: icon only, green when a board is selected
@@ -712,9 +711,15 @@ private fun CodeEditorPane(
         CodeEditorEngine.suggestCompletions(tab.content, tab.cursorOffset)
     }
 
-    val visualTransformation = remember(highlighted) {
-        VisualTransformation {
-            TransformedText(highlighted, OffsetMapping.Identity)
+    val lineCount = remember(tab.content) { tab.content.count { it == '\n' } + 1 }
+    val foldRegions = remember(folds, lineCount) { CodeFolding.normalize(folds, lineCount) }
+    // Folds saved from an earlier session only apply while the same line still starts a foldable block.
+    val collapsedRegions = remember(foldRegions, tab.collapsedFoldStartLines) {
+        CodeFolding.effectiveCollapsed(foldRegions, tab.collapsedFoldStartLines)
+    }
+    val visualTransformation = remember(highlighted, collapsedRegions, tab.content) {
+        VisualTransformation { text ->
+            CodeFolding.transform(tab.content, highlighted, collapsedRegions, commentColor)
         }
     }
 
@@ -815,11 +820,16 @@ private fun CodeEditorPane(
             }
         }
 
-        val lines = remember(tab.content) { tab.content.split('\n') }
         val scrollV = rememberScrollState()
         val scrollH = rememberScrollState()
         val fontSize = settings.editorFontSizeSp.sp
         val lineHeight = (settings.editorFontSizeSp + 6).sp
+        // Same line metrics for the gutter and the text field: every line is exactly lineHeight tall. The old
+        // gutter drew one Text per line, and each of those trimmed its own top/bottom, so the numbers drifted
+        // further above the code with every line until they seemed to stop.
+        val lineStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+        val visible = remember(lineCount, collapsedRegions) { CodeFolding.visibleLines(lineCount, collapsedRegions) }
+        val foldStartLines = remember(foldRegions) { foldRegions.map { it.startLine }.toSet() }
 
         Row(
             modifier = Modifier
@@ -827,23 +837,50 @@ private fun CodeEditorPane(
                 .verticalScroll(scrollV),
         ) {
             if (settings.showLineNumbers) {
-                Column(
+                val numberText = remember(visible) { visible.joinToString("\n") { (it + 1).toString() } }
+                val rowDp = with(LocalDensity.current) { lineHeight.toDp() }
+                Row(
                     modifier = Modifier
                         .background(gutterBg)
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.End,
+                        .padding(start = 4.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                 ) {
-                    lines.forEachIndexed { idx, _ ->
-                        Text(
-                            text = "${idx + 1}",
-                            style = TextStyle(
-                                fontFamily = MonoFontFamily,
-                                fontSize = fontSize,
-                                lineHeight = lineHeight,
-                                color = commentColor,
-                            ),
-                        )
+                    // Fold markers: one clickable cell per foldable line, spaced by whole visible rows.
+                    Column(modifier = Modifier.width(18.dp)) {
+                        var prevRow = 0
+                        visible.forEachIndexed { row, line ->
+                            if (line in foldStartLines) {
+                                if (row > prevRow) Spacer(Modifier.height(rowDp * (row - prevRow)))
+                                val collapsed = line in tab.collapsedFoldStartLines
+                                Box(
+                                    modifier = Modifier
+                                        .height(rowDp)
+                                        .width(18.dp)
+                                        .clickable { onToggleFold(line) }
+                                        .testTag("fold_marker_${line + 1}"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (collapsed) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,
+                                        contentDescription = if (collapsed) "Unfold line ${line + 1}" else "Fold line ${line + 1}",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (collapsed) MaterialTheme.colorScheme.primary else commentColor,
+                                    )
+                                }
+                                prevRow = row + 1
+                            }
+                        }
                     }
+                    Text(
+                        text = numberText,
+                        textAlign = TextAlign.End,
+                        style = TextStyle(
+                            fontFamily = MonoFontFamily,
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            lineHeightStyle = lineStyle,
+                            color = commentColor,
+                        ),
+                    )
                 }
             }
 
@@ -864,6 +901,7 @@ private fun CodeEditorPane(
                             fontFamily = MonoFontFamily,
                             fontSize = fontSize,
                             lineHeight = lineHeight,
+                            lineHeightStyle = lineStyle,
                             color = plainColor,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),

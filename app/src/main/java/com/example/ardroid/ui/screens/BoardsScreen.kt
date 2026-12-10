@@ -17,6 +17,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -68,6 +70,7 @@ fun BoardsScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var familyFilter by remember { mutableStateOf<PlatformFamily?>(null) }
+    var openGroups by remember { mutableStateOf(groupKeysFor(boards.firstOrNull { it.id == activeBoardId })) }
 
     Column(
         modifier = Modifier
@@ -271,11 +274,29 @@ fun BoardsScreen(
                         (q.isEmpty() || b.name.contains(q, true) || b.mcu.contains(q, true))
                 }
             }
+            val rows = remember(filteredBoards, openGroups, searchQuery) {
+                buildBoardRows(filteredBoards, openGroups, forceExpand = searchQuery.isNotBlank())
+            }
             LazyColumn(
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(filteredBoards, key = { it.id }) { board ->
+                items(rows, key = { r -> if (r is BoardRow.Header) r.key else "b:" + (r as BoardRow.Item).board.id }) { row ->
+                    if (row is BoardRow.Header) {
+                        Card(
+                            onClick = { openGroups = openGroups.toggled(row.key) },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (row.level == 0) 0.8f else 0.5f)),
+                            modifier = Modifier.fillMaxWidth().padding(start = (row.level * 16).dp).testTag("board_group_${row.key}"),
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(if (row.expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(row.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("${row.count}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                        }
+                    } else if (row is BoardRow.Item) {
+                    val board = row.board
                     val isSelected = board.id == activeBoardId
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
@@ -322,6 +343,7 @@ fun BoardsScreen(
                                 Text("Set as Target Board")
                             }
                         }
+                    }
                     }
                 }
             }

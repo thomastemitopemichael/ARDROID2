@@ -14,6 +14,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,6 +47,7 @@ fun SettingsScreen(
     onSetSerialFontSize: (Int) -> Unit,
     onSetTabSize: (Int) -> Unit,
     onSetLineNumbers: (Boolean) -> Unit,
+    onSetAvrUploadBaud: (Int) -> Unit,
     onSetAutoSave: (Boolean) -> Unit,
     onSetAutoIndent: (Boolean) -> Unit,
     onSetShowCompileStages: (Boolean) -> Unit = {},
@@ -121,6 +125,34 @@ fun SettingsScreen(
                         onValueChange = { onSetSerialFontSize(it.toInt()) },
                         valueRange = 10f..22f,
                     )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("AVR Upload Baud Rate", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Auto tries 115200, 57600 and 19200 until the bootloader answers (standard Nano, old-bootloader Nano, LGT8F328P). " +
+                            "Pick a fixed rate to skip the search. A rate chosen in the board options always wins.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Auto", 115200 to "115200", 57600 to "57600", 19200 to "19200").forEach { (value, label) ->
+                            FilterChip(
+                                selected = settings.avrUploadBaud == value,
+                                onClick = { onSetAvrUploadBaud(value) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("avr_baud_$label"),
+                            )
+                        }
+                    }
                 }
             }
         }
