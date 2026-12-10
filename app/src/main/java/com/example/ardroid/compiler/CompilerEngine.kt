@@ -586,7 +586,10 @@ class CompilerEngine(
                 if (coreObjects.isNotEmpty()) {
                     // Plain binutils ar (avr-ar), same reasoning as the ESP32 path: gcc-ar needs the LTO plugin.
                     val ar = resolveSiblingOrTool(compilerExec, "g++", "ar", customToolchainDir)
+                        // Bundled toolchain also ships the target-dir binutils: <root>/avr/bin/ar
+                        ?: compilerExec.parentFile?.parentFile?.let { File(it, "avr/bin/ar") }?.takeIf { it.isFile }
                         ?: resolveSiblingOrTool(compilerExec, "g++", "gcc-ar", customToolchainDir)
+                    emit("[AR] using ${ar?.name ?: "none"}")
                     val coreArchive = File(buildOutDir, "core.a")
                     val arRc = if (ar == null) 127 else runProcessStreaming(
                         listOf(ar.absolutePath, "rcs", coreArchive.absolutePath) + coreObjects.map { it.absolutePath },
