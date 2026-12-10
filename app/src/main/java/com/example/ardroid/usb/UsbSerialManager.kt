@@ -28,10 +28,13 @@ class UsbSerialConnection(
     private val readEndpoint: UsbEndpoint,
     private val writeEndpoint: UsbEndpoint,
 ) {
+    var currentBaud: Int = 0
+        private set
     private var currentDtr = false
     private var currentRts = false
 
     fun configurePort(baudRate: Int, dataBits: Int = 8, stopBits: Int = 1, parity: Int = 0) {
+        currentBaud = baudRate
         when (driverKind) {
             UsbDriverKind.CDC_ACM -> {
                 val stopByte = when (stopBits) {
