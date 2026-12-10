@@ -194,8 +194,21 @@ class CompilerEngine(
                 emptyMap()
             }
 
-            val coreDir = platformTxtFile?.parentFile?.let { File(it, "cores/${board.buildCore}") }
-            val variantDir = platformTxtFile?.parentFile?.let { File(it, "variants/${board.buildVariant}") }
+            // AVR cores: apply the chosen board menu options (clock, variant, ...) from boards.txt.
+            val boardKey = board.id.substringAfterLast(':')
+            val avrKv: Map<String, String> = platformTxtFile?.parentFile?.let { File(it, "boards.txt") }
+                ?.takeIf { board.family == PlatformFamily.ARDUINO_AVR && it.isFile }
+                ?.let {
+                    BoardOptions.effectiveKv(
+                        BoardsTxtParser.parseKeyValueFile(it.readText()), boardKey,
+                        BoardOptionsStore.load(projectRoot, board.id),
+                    )
+                }.orEmpty()
+            fun avrProp(key: String, fallback: String): String = avrKv["$boardKey.$key"] ?: fallback
+            val avrMcu = avrProp("build.mcu", board.mcu)
+
+            val coreDir = platformTxtFile?.parentFile?.let { File(it, "cores/${avrProp("build.core", board.buildCore)}") }
+            val variantDir = platformTxtFile?.parentFile?.let { File(it, "variants/${avrProp("build.variant", board.buildVariant)}") }
 
             // Step 5: Locate required executable toolchain binaries
             val compilerCandidates = when (board.family) {
@@ -216,7 +229,17 @@ class CompilerEngine(
             }
             val requiredCompilerBin = compilerCandidates.first()
 
-            val compilerExec = toolchainManager.resolveFirstExecutable(compilerCandidates, customToolchainDir)
+            val avrCoreInstalled = coreDir != null && File(coreDir, "Arduino.h").isFile
+            val compilerExec = if (board.family == PlatformFamily.ARDUINO_AVR && !avrCoreInstalled) null
+                else toolchainManager.resolveFirstExecutable(compilerCandidates, customToolchainDir)
+            if (board.packageId == "lgt8fx:avr" && (!avrCoreInstalled || compilerExec == null)) {
+                emit(if (!avrCoreInstalled) "[ERROR] Install 'LGT8fx Boards' in the Boards tab first."
+                    else "[ERROR] This APK has no AVR compiler. Run the 'Build AVR Bionic Toolchain' workflow, then rebuild the APK.")
+                return@withContext recordAndReturn(
+                    project, board, buildSystem, false, 127, startMs, console.toString(),
+                    diagnostics, artifacts, preprocessedPath, "MISSING_TOOLCHAIN",
+                )
+            }
             val builtinCompilerExec = if (
                 compilerExec == null &&
                 buildSystem != ProjectBuildSystem.PICO_SDK_CMAKE &&
@@ -465,11 +488,18 @@ class CompilerEngine(
 
                 val commonFlags = buildList {
                     if (board.family == PlatformFamily.ARDUINO_AVR) {
-                        add("-mmcu=${board.mcu}")
-                        add("-DF_CPU=${board.cpuFreqMhz}000000L")
+                        add("-mmcu=$avrMcu")
+                        add("-DF_CPU=${avrProp("build.f_cpu", "${board.cpuFreqMhz}000000L")}")
                         add("-DARDUINO=10819")
-                        add("-DARDUINO_${board.buildBoard}")
+                        add("-DARDUINO_${avrProp("build.board", board.buildBoard)}")
                         add("-DARDUINO_ARCH_AVR")
+                        add("-g")
+                        add("-flto")
+                        // Menu-dependent defines from boards.txt, with {build.x} placeholders expanded.
+                        val extra = Regex("""\{([^}]+)\}""").replace(avrProp("build.extra_flags", "")) { m ->
+                            avrProp(m.groupValues[1], "")
+                        }
+                        addAll(extra.split(Regex("\\s+")).filter { it.isNotBlank() })
                         add("-Os")
                         add("-ffunction-sections")
                         add("-fdata-sections")
@@ -499,18 +529,42 @@ class CompilerEngine(
                     addAll(cppFiles)
                     addAll(cFiles)
                     addAll(libSources)
+                }.toMutableList()
+                // AVR needs the board core (main, digitalWrite, Serial, ...) and variant sources too.
+                val coreSources = mutableSetOf<File>()
+                if (board.family == PlatformFamily.ARDUINO_AVR) {
+                    fun sourcesIn(dir: File?) = dir?.walkTopDown()
+                        ?.filter { it.isFile && it.extension in setOf("c", "cpp", "S") }?.toList().orEmpty()
+                    coreSources.addAll(sourcesIn(coreDir))
+                    sourcesToCompile.addAll(coreSources)
+                    sourcesToCompile.addAll(sourcesIn(variantDir))
                 }
+                val coreObjects = mutableListOf<File>()
 
                 for ((srcIdx, src) in sourcesToCompile.withIndex()) {
                     currentCoroutineContext().ensureActive()
                     val objFile = File(objDir, "${srcIdx}_${src.name}.o")
                     val isC = src.extension.equals("c", true)
-                    val cc = if (isC) cCompiler else compilerExec
+                    val isAsm = src.extension == "S"
+                    val cc = if (isC || isAsm) cCompiler else compilerExec
                     val cmd = buildList {
                         add(cc.absolutePath)
                         add("-c")
-                        add(if (isC) "-std=gnu11" else "-std=gnu++17")
+                        if (!isAsm) add(if (isC) "-std=gnu11" else "-std=gnu++17")
                         addAll(commonFlags)
+                        if (board.family == PlatformFamily.ARDUINO_AVR && !isAsm) {
+                            if (isC) {
+                                // Older Arduino C code that GCC 14 would otherwise reject.
+                                add("-Wno-error=implicit-function-declaration")
+                                add("-Wno-error=int-conversion")
+                                add("-Wno-error=incompatible-pointer-types")
+                            } else {
+                                add("-fpermissive")
+                                add("-fno-exceptions")
+                                add("-fno-threadsafe-statics")
+                                add("-Wno-error=narrowing")
+                            }
+                        }
                         add(src.absolutePath)
                         add("-o")
                         add(objFile.absolutePath)
@@ -524,14 +578,32 @@ class CompilerEngine(
                             diagnostics, artifacts, preprocessedPath, "COMPILE_ERROR",
                         )
                     }
-                    objectFiles.add(objFile)
+                    if (src in coreSources) coreObjects.add(objFile) else objectFiles.add(objFile)
+                }
+
+                if (coreObjects.isNotEmpty()) {
+                    val ar = resolveSiblingOrTool(compilerExec, "g++", "gcc-ar", customToolchainDir)
+                    val coreArchive = File(buildOutDir, "core.a")
+                    val arRc = if (ar == null) 127 else runProcessStreaming(
+                        listOf(ar.absolutePath, "rcs", coreArchive.absolutePath) + coreObjects.map { it.absolutePath },
+                        projectRoot, ::emit,
+                    )
+                    if (arRc != 0) {
+                        return@withContext recordAndReturn(
+                            project, board, buildSystem, false, arRc, startMs, console.toString(),
+                            diagnostics, artifacts, preprocessedPath, "LINK_ERROR",
+                        )
+                    }
+                    objectFiles.add(coreArchive)
                 }
 
                 // Link ELF
                 val elfFile = File(buildOutDir, "${project.name}.elf")
                 val linkCmd = buildList {
                     add(cCompiler.absolutePath)
-                    if (board.family == PlatformFamily.ARDUINO_AVR) add("-mmcu=${board.mcu}")
+                    if (board.family == PlatformFamily.ARDUINO_AVR) {
+                        addAll(listOf("-mmcu=$avrMcu", "-Os", "-g", "-flto", "-fuse-linker-plugin"))
+                    }
                     add("-Wl,--gc-sections")
                     add("-o")
                     add(elfFile.absolutePath)
@@ -663,8 +735,8 @@ class CompilerEngine(
             .redirectErrorStream(true)
         command.firstOrNull()?.let { exe ->
             val binDir = File(exe).parentFile
-            if (binDir?.parentFile?.name == "xtensa-bundled") {
-                pb.environment()["GCC_EXEC_PREFIX"] = "${binDir.parent}/lib/gcc/"
+            if (binDir?.parentFile?.name in setOf("xtensa-bundled", "avr-bundled")) {
+                pb.environment()["GCC_EXEC_PREFIX"] = "${binDir?.parent}/lib/gcc/"
                 command.firstOrNull { it.startsWith("-mdynconfig=") }?.let {
                     pb.environment()["XTENSA_GNU_CONFIG"] = it.substringAfter("=")
                 }
