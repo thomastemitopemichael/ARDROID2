@@ -61,6 +61,16 @@ object EspImageValidator {
             return "it only allows ESP32 chip revisions up to v${maxRevFull / 100}.${"%02d".format(maxRevFull % 100)}, " +
                 "so newer chips (v3.x) refuse to boot it"
         }
+        // esp_app_desc_t sits at the start of the first (DROM) segment, after the 24-byte image header and
+        // the 8-byte segment header. A bad ELF-SHA patch used to clobber its efuse-revision fields.
+        if (data.size >= 32 + 180 && u32(data, 32) == 0xABCD5432L) {
+            val minEfuse = u8(data, 32 + 176) or (u8(data, 32 + 177) shl 8)
+            val maxEfuse = u8(data, 32 + 178) or (u8(data, 32 + 179) shl 8)
+            if (minEfuse > 999 || (minEfuse > maxEfuse && maxEfuse != 0)) {
+                return "its app descriptor is corrupt (efuse block revision v${minEfuse / 100}.${minEfuse % 100} required, " +
+                    "the chip would refuse to boot it) - rebuild with a clean build"
+            }
+        }
         val hashAppended = u8(data, 23) == 1
         var pos = 24
         var checksum = 0xEF

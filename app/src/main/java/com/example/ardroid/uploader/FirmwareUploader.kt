@@ -44,6 +44,12 @@ private class StepReporter(private val step: Int = 8) {
     }
 }
 
+/** Forced rate -> only that; otherwise the board default, then the common STK500v1 rates. */
+internal fun avrBaudCandidates(boardDefault: Int, forced: Int?): List<Int> {
+    if (forced != null && forced > 0) return listOf(forced)
+    return listOf(boardDefault.coerceAtLeast(9600), 115200, 57600, 19200).distinct()
+}
+
 class FirmwareUploader(
     private val context: Context,
     private val usbManager: UsbSerialManager,
@@ -56,6 +62,7 @@ class FirmwareUploader(
         allArtifacts: List<BuildArtifact> = emptyList(),
         flashBaud: Int? = null,
         espFlashOffset: Int? = null,
+        avrBaud: Int? = null,
         onProgress: (Float, String) -> Unit,
     ): UploadResult = withContext(Dispatchers.IO) {
         val log = StringBuilder()
@@ -126,7 +133,7 @@ class FirmwareUploader(
         }
 
         return@withContext when (board.family) {
-            PlatformFamily.ARDUINO_AVR -> uploadAvr(board, artifactFile, deviceId, ::emit)
+            PlatformFamily.ARDUINO_AVR -> uploadAvr(board, artifactFile, deviceId, avrBaud, ::emit)
             PlatformFamily.ESP32 -> uploadEsp32(board, artifactFile, allArtifacts, deviceId, flashBaud, espFlashOffset, ::emit)
         }
     }
@@ -135,6 +142,7 @@ class FirmwareUploader(
         board: BoardSpec,
         hexFile: File,
         deviceId: Int,
+        forcedBaud: Int?,
         emit: (String, Float?) -> Unit,
     ): UploadResult {
         val hexText = hexFile.readText()
@@ -166,19 +174,32 @@ class FirmwareUploader(
                 return runAvr109(reOpen, flashBytes, log, emit)
             }
 
-            // Reset AVR via DTR pulse
-            record("Resetting ${board.name} via DTR/RTS pulse ($baud baud)...", 0.08f)
-            conn.setDtrRts(dtr = false, rts = false)
-            delay(100)
-            conn.setDtrRts(dtr = true, rts = true)
-            delay(80)
-            conn.purgeRx()
-
-            return if (board.uploadProtocol == "wiring") {
-                runStk500v2(conn, flashBytes, log, emit)
-            } else {
-                runStk500v1(conn, flashBytes, log, emit)
+            if (board.uploadProtocol == "wiring") {
+                // STK500v2 (Mega 2560) has a single fixed rate; no fallback loop.
+                record("Resetting ${board.name} via DTR/RTS pulse ($baud baud)...", 0.08f)
+                pulseReset(conn)
+                return runStk500v2(conn, flashBytes, log, emit)
             }
+
+            // STK500v1: standard Nanos (Optiboot, 115200) and old-bootloader / LGT8F328P clones (57600, 19200)
+            // cannot be told apart from the USB side, so walk through the likely rates until one answers.
+            val candidates = avrBaudCandidates(board.uploadSpeed, forcedBaud)
+            for ((i, rate) in candidates.withIndex()) {
+                if (i > 0 || conn.currentBaud != rate) conn.configurePort(rate)
+                record("Resetting ${board.name}, trying STK500v1 sync at $rate baud (${i + 1}/${candidates.size})...", 0.05f + 0.03f * i)
+                pulseReset(conn)
+                if (stk500v1Sync(conn)) {
+                    record("Bootloader answered at $rate baud", 0.2f)
+                    return runStk500v1(conn, flashBytes, log, emit)
+                }
+            }
+            val tried = candidates.joinToString(", ")
+            return UploadResult(
+                false,
+                "STK500v1 sync failed at $tried baud. Check the board selection (Nano: Old Bootloader / LGT8F328P), " +
+                    "the USB cable and that nothing else is using the port.",
+                log.toString(),
+            )
         } catch (t: Throwable) {
             record("AVR upload error: ${t.message}", null)
             return UploadResult(false, t.message ?: "AVR upload failed", log.toString())
@@ -187,28 +208,35 @@ class FirmwareUploader(
         }
     }
 
+    /** Reset the AVR through DTR/RTS and give the bootloader time to start, with a clean RX buffer. */
+    private suspend fun pulseReset(conn: UsbSerialConnection) {
+        conn.setDtrRts(dtr = false, rts = false)
+        delay(100)
+        conn.setDtrRts(dtr = true, rts = true)
+        delay(250)
+        conn.purgeRx()
+    }
+
+    /** Cmnd_STK_GET_SYNC (0x30 0x20) -> Resp_STK_INSYNC 0x14 + Resp_STK_OK 0x10, flushing RX between attempts. */
+    private suspend fun stk500v1Sync(conn: UsbSerialConnection): Boolean {
+        repeat(6) {
+            conn.purgeRx()
+            conn.write(byteArrayOf(0x30, 0x20))
+            val resp = readExact(conn, 2, 250)
+            if (resp.size == 2 && resp[0] == 0x14.toByte() && resp[1] == 0x10.toByte()) return true
+            delay(60)
+        }
+        conn.purgeRx()
+        return false
+    }
+
     private suspend fun runStk500v1(
         conn: UsbSerialConnection,
         flashBytes: ByteArray,
         log: StringBuilder,
         emit: (String, Float?) -> Unit,
     ): UploadResult {
-        // Sync STK500v1: 0x30 0x20 -> 0x14 0x10
-        var synced = false
-        repeat(8) {
-            conn.write(byteArrayOf(0x30, 0x20))
-            val resp = readExact(conn, 2, 250)
-            if (resp.size == 2 && resp[0] == 0x14.toByte() && resp[1] == 0x10.toByte()) {
-                synced = true
-                return@repeat
-            }
-            delay(60)
-        }
-        if (!synced) {
-            return UploadResult(false, "STK500v1 sync failed (board did not respond to 0x30 0x20).", log.toString())
-        }
-        emit("STK500v1 bootloader synchronized", 0.2f)
-
+        // Sync already done by the caller (stk500v1Sync).
         // Read device signature (0x75 0x20 -> 0x14 sig0 sig1 sig2 0x10)
         conn.write(byteArrayOf(0x75, 0x20))
         val sigResp = readExact(conn, 5, 400)
