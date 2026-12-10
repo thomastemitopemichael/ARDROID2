@@ -203,7 +203,7 @@ jobs:
           MAP="$ROOT/assets/avr-map.txt"
           : > "$MAP"
           add() { cp -L "$T/$1" "$JNI/$2"; chmod u+w "$JNI/$2"; echo "$1 $2" >> "$MAP"; }
-          for t in g++ gcc gcc-ar objcopy size; do
+          for t in g++ gcc ar gcc-ar objcopy size; do
             add "bin/avr-$t" "libavr_$(echo "$t" | tr '+-' 'p_').so"
           done
           for t in as ld ar ranlib nm; do add "avr/bin/$t" "libavr_t_$t.so"; done
