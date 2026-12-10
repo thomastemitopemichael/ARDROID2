@@ -8,6 +8,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -163,6 +170,19 @@ fun EditorScreen(
     onRequestUsbPermission: (Int) -> Unit = {},
     exportItems: List<com.example.ardroid.uploader.FirmwareExporter.ExportItem> = emptyList(),
     onExport: (com.example.ardroid.uploader.FirmwareExporter.ExportItem, Uri) -> Unit = { _, _ -> },
+    focusMode: Boolean = false,
+    onToggleFocus: () -> Unit = {},
+    exampleGroups: List<com.example.ardroid.examples.ExampleGroup>? = null,
+    onOpenExamples: () -> Unit = {},
+    onDismissExamples: () -> Unit = {},
+    onPickExample: (com.example.ardroid.examples.ExampleSketch) -> Unit = {},
+    onUploadBinary: (Uri, Int?, Uri?) -> Unit = { _, _, _ -> },
+    onRebuild: () -> Unit = {},
+    onClearBuildCache: () -> Unit = {},
+    outputFolderLabel: String? = null,
+    onSetOutputFolder: (Uri?) -> Unit = {},
+    onSaveSketchToFolder: () -> Unit = {},
+    onExportLibraries: () -> Unit = {},
 ) {
     if (project == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -178,8 +198,15 @@ fun EditorScreen(
     var showBoardPicker by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var showExplorerSheet by remember { mutableStateOf(false) }
-    var showConsoleSheet by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showExplorerPane by rememberSaveable { mutableStateOf(true) }
+    var consoleVisible by rememberSaveable { mutableStateOf(false) }
+    var consoleHeightDp by rememberSaveable { mutableStateOf(210f) }
     var consoleExpanded by remember { mutableStateOf(false) }
+    var kbPinned by rememberSaveable { mutableStateOf(false) }
+    // Precompiled-file upload: the picked file waits here while the user chooses the flash address.
+    var pendingBinary by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+
     var showUsbDialog by remember { mutableStateOf(false) }
 
     // Floating code keyboard
@@ -196,6 +223,27 @@ fun EditorScreen(
     ) { treeUri ->
         onUpload(treeUri)
     }
+    // Pico + precompiled .uf2: pick the BOOTSEL drive, then flash the file chosen earlier.
+    val picoBinaryTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        val pb = pendingBinary
+        if (pb != null && treeUri != null) onUploadBinary(pb.first, null, treeUri)
+        pendingBinary = null
+    }
+    val isPicoBoard = activeBoard?.family == PlatformFamily.RP_PICO || activeBoard?.family == PlatformFamily.RP_PICO2
+    val binaryPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            pendingBinary = uri to (uri.lastPathSegment?.substringAfterLast('/') ?: "selected file")
+            // Pico: no address to choose, go straight to selecting the BOOTSEL drive.
+            if (isPicoBoard) picoBinaryTreeLauncher.launch(null)
+        }
+    }
+    val outputFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri -> if (uri != null) onSetOutputFolder(uri) }
 
     Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -209,13 +257,12 @@ fun EditorScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    // Board Selector
-                    Box {
+                    // Board selector (shrinks instead of pushing other buttons off screen)
+                    Box(modifier = Modifier.weight(1f, fill = false)) {
                         AssistChip(
                             onClick = { showBoardPicker = true },
                             label = {
@@ -237,7 +284,7 @@ fun EditorScreen(
                             boards.forEach { b ->
                                 DropdownMenuItem(
                                     text = {
-                                        Text("${b.name} (${b.mcu} • ${if (b.isDefinitionInstalled) "Core Installed" else "Catalog"})")
+                                        Text("${b.name} (${b.mcu} \u2022 ${if (b.isDefinitionInstalled) "Core Installed" else "Catalog"})")
                                     },
                                     onClick = {
                                         onSelectBoard(b)
@@ -248,35 +295,19 @@ fun EditorScreen(
                         }
                     }
 
-                    // Board options: PSRAM, flash size, partition scheme, CPU frequency, ...
+                    // USB status: icon only, green when a board is selected
                     IconButton(
-                        onClick = onOpenBoardOptions,
-                        modifier = Modifier.testTag("board_options_button"),
-                    ) {
-                        Icon(Icons.Default.Tune, contentDescription = "Board options")
-                    }
-
-                    // USB Status Pill
-                    AssistChip(
                         onClick = { showUsbDialog = true },
                         modifier = Modifier.testTag("usb_chip"),
-                        label = {
-                            Text(
-                                connectedUsb?.let { "${it.driverKind.label}: ${it.productName}" } ?: "No USB - tap to connect",
-                                maxLines = 1,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Usb,
-                                contentDescription = "USB Connection",
-                                modifier = Modifier.size(16.dp),
-                                tint = if (connectedUsb != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                    )
+                    ) {
+                        Icon(
+                            Icons.Default.Usb,
+                            contentDescription = connectedUsb?.let { "USB: ${it.productName}" } ?: "No USB - tap to connect",
+                            tint = if (connectedUsb != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
 
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.weight(1f))
 
                     // Compile / Stop
                     if (isBuilding) {
@@ -292,7 +323,7 @@ fun EditorScreen(
                         Button(
                             onClick = {
                                 onCompile()
-                                showConsoleSheet = true
+                                consoleVisible = true
                             },
                             modifier = Modifier.testTag("compile_button"),
                         ) {
@@ -305,9 +336,7 @@ fun EditorScreen(
                     // Upload
                     AssistChip(
                         onClick = {
-                            val isPico = activeBoard?.family == PlatformFamily.RP_PICO ||
-                                activeBoard?.family == PlatformFamily.RP_PICO2
-                            if (isPico) {
+                            if (isPicoBoard) {
                                 picoTreeLauncher.launch(null)
                             } else if (connectedUsb == null) {
                                 showUsbDialog = true
@@ -323,27 +352,46 @@ fun EditorScreen(
                         modifier = Modifier.testTag("upload_button"),
                     )
 
-                    IconButton(onClick = onUndo, enabled = activeTab?.undoStack?.isNotEmpty() == true) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
-                    }
-                    IconButton(onClick = onRedo, enabled = activeTab?.redoStack?.isNotEmpty() == true) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
-                    }
-                    IconButton(onClick = onSaveAll) {
-                        Icon(Icons.Default.Save, contentDescription = "Save All")
-                    }
-                    IconButton(onClick = { showSearchBar = !showSearchBar }) {
-                        Icon(Icons.Default.FindReplace, contentDescription = "Search and Replace")
-                    }
-                    IconButton(
-                        onClick = { showKeyboard = !showKeyboard },
-                        modifier = Modifier.testTag("toggle_floating_keyboard"),
-                    ) {
-                        Icon(
-                            Icons.Default.Keyboard,
-                            contentDescription = "Floating code keyboard",
-                            tint = if (showKeyboard) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
+                    // Everything else lives in one menu
+                    Box {
+                        IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.testTag("more_menu_button")) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More actions")
+                        }
+                        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            @Composable
+                            fun item(label: String, enabled: Boolean = true, action: () -> Unit) {
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    enabled = enabled,
+                                    onClick = { showMoreMenu = false; action() },
+                                )
+                            }
+                            item("Undo", activeTab?.undoStack?.isNotEmpty() == true) { onUndo() }
+                            item("Redo", activeTab?.redoStack?.isNotEmpty() == true) { onRedo() }
+                            item("Save all") { onSaveAll() }
+                            item("Find & replace") { showSearchBar = !showSearchBar }
+                            HorizontalDivider()
+                            item(if (showKeyboard) "Hide code keyboard" else "Show code keyboard") { showKeyboard = !showKeyboard }
+                            item("Board options (partitions, PSRAM, ...)") { onOpenBoardOptions() }
+                            item("Examples ...") { onOpenExamples() }
+                            item("Upload precompiled file ...") { binaryPicker.launch(arrayOf("*/*")) }
+                            HorizontalDivider()
+                            item("Rebuild (ignore build cache)", enabled = !isBuilding) {
+                                onRebuild()
+                                consoleVisible = true
+                            }
+                            item("Clear build cache") { onClearBuildCache() }
+                            HorizontalDivider()
+                            item(if (outputFolderLabel == null) "Choose output folder ..." else "Output folder: $outputFolderLabel (change)") {
+                                outputFolderPicker.launch(null)
+                            }
+                            item("Save sketch to output folder", enabled = outputFolderLabel != null) { onSaveSketchToFolder() }
+                            item("Copy libraries to output folder", enabled = outputFolderLabel != null) { onExportLibraries() }
+                            item("Stop using output folder", enabled = outputFolderLabel != null) { onSetOutputFolder(null) }
+                            HorizontalDivider()
+                            item(if (showExplorerPane) "Hide file panel" else "Show file panel") { showExplorerPane = !showExplorerPane }
+                            item(if (focusMode) "Leave focus mode (show app bars)" else "Focus mode (bigger editor)") { onToggleFocus() }
+                        }
                     }
                 }
 
@@ -408,115 +456,121 @@ fun EditorScreen(
             )
         }
 
-        // Responsive Multi-Pane Workspace (Tablet vs Phone)
+        // Workspace: [file panel | editor] on top, resizable console below, thin status bar, pinned keyboard.
         BoxWithConstraints(modifier = Modifier.weight(1f)) {
             val isWideTablet = maxWidth >= 820.dp
-
-            if (isWideTablet) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    // Left File Explorer Pane
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .width(230.dp)
-                            .fillMaxHeight(),
-                    ) {
-                        FileExplorerPane(
-                            projectName = project.name,
-                            files = files,
-                            activeFile = activeTabPath,
-                            onSelectFile = onOpenTab,
-                            onNewFile = { showNewFileDialog = false },
-                            onNewFolder = { showNewFileDialog = true },
-                            onDeleteFile = onDeleteFile,
-                        )
-                    }
-                    HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
-
-                    // Center Editor + Bottom Console
-                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        // When the console is expanded it takes over the whole centre pane.
-                        if (!consoleExpanded) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                CodeEditorPane(
-                                    tab = activeTab,
-                                    settings = settings,
-                                    onUpdateCode = onUpdateCode,
-                                    onToggleFold = onToggleFold,
-                                    keyQueue = keyQueue,
-                                    suppressSystemKeyboard = showKeyboard && hideSystemKeyboard,
-                                    onUndo = onUndo,
-                                    onRedo = onRedo,
+            val totalH = maxHeight.value
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (!(consoleVisible && consoleExpanded)) {
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        if (isWideTablet && showExplorerPane) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.width(230.dp).fillMaxHeight(),
+                            ) {
+                                FileExplorerPane(
+                                    projectName = project.name,
+                                    files = files,
+                                    activeFile = activeTabPath,
+                                    onSelectFile = onOpenTab,
+                                    onNewFile = { showNewFileDialog = false },
+                                    onNewFolder = { showNewFileDialog = true },
+                                    onDeleteFile = onDeleteFile,
                                 )
                             }
-                            HorizontalDivider()
+                            HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
                         }
-                        Box(
-                            modifier = (if (consoleExpanded) Modifier.weight(1f) else Modifier.height(210.dp))
-                                .fillMaxWidth(),
-                        ) {
-                            BuildConsolePane(
-                                liveLog = liveBuildLog,
-                                buildResult = lastBuildResult,
-                                expanded = consoleExpanded,
-                                onToggleExpand = { consoleExpanded = !consoleExpanded },
-                                exportItems = exportItems,
-                                onExport = onExport,
-                                onDiagnosticClick = { file, line ->
-                                    val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
-                                    if (match != null) onOpenTab(match.relativePath)
-                                },
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            CodeEditorPane(
+                                tab = activeTab,
+                                settings = settings,
+                                onUpdateCode = onUpdateCode,
+                                onToggleFold = onToggleFold,
+                                keyQueue = keyQueue,
+                                suppressSystemKeyboard = showKeyboard && (hideSystemKeyboard || kbPinned),
+                                onUndo = onUndo,
+                                onRedo = onRedo,
                             )
                         }
                     }
                 }
-            } else {
-                // Phone Compact Layout with quick Explorer & Console triggers
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        CodeEditorPane(
-                            tab = activeTab,
-                            settings = settings,
-                            onUpdateCode = onUpdateCode,
-                            onToggleFold = onToggleFold,
-                            keyQueue = keyQueue,
-                            suppressSystemKeyboard = showKeyboard && hideSystemKeyboard,
-                            onUndo = onUndo,
-                            onRedo = onRedo,
+
+                if (consoleVisible) {
+                    ConsoleResizeHandle(
+                        onDragDp = { dy -> consoleHeightDp = (consoleHeightDp - dy).coerceIn(90f, (totalH - 90f).coerceAtLeast(120f)) },
+                        onDoubleTap = { consoleExpanded = !consoleExpanded },
+                    )
+                    Box(
+                        modifier = (if (consoleExpanded) Modifier.weight(1f) else Modifier.height(consoleHeightDp.dp))
+                            .fillMaxWidth(),
+                    ) {
+                        BuildConsolePane(
+                            liveLog = liveBuildLog,
+                            buildResult = lastBuildResult,
+                            expanded = consoleExpanded,
+                            onToggleExpand = { consoleExpanded = !consoleExpanded },
+                            onClose = { consoleVisible = false; consoleExpanded = false },
+                            exportItems = exportItems,
+                            onExport = onExport,
+                            onDiagnosticClick = { file, _ ->
+                                val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
+                                if (match != null) {
+                                    onOpenTab(match.relativePath)
+                                    consoleExpanded = false
+                                }
+                            },
                         )
                     }
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
+                }
+
+                // Thin status bar: file panel + console toggles
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        TextButton(
+                            onClick = { if (isWideTablet) showExplorerPane = !showExplorerPane else showExplorerSheet = true },
+                            modifier = Modifier.testTag("phone_files_button"),
                         ) {
-                            TextButton(
-                                onClick = { showExplorerSheet = true },
-                                modifier = Modifier.testTag("phone_files_button"),
-                            ) {
-                                Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Files (${files.size})")
-                            }
-                            TextButton(
-                                onClick = { showConsoleSheet = true },
-                                modifier = Modifier.testTag("phone_console_button"),
-                            ) {
-                                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                val diagCount = lastBuildResult?.diagnostics?.size ?: 0
-                                Text(if (diagCount > 0) "Console ($diagCount issues)" else "Console")
-                            }
+                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isWideTablet && showExplorerPane) "Hide files" else "Files (${files.size})")
+                        }
+                        TextButton(
+                            onClick = { consoleVisible = !consoleVisible; if (!consoleVisible) consoleExpanded = false },
+                            modifier = Modifier.testTag("phone_console_button"),
+                        ) {
+                            Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            val diagCount = lastBuildResult?.diagnostics?.size ?: 0
+                            Text(
+                                when {
+                                    consoleVisible -> "Hide console"
+                                    diagCount > 0 -> "Console ($diagCount issues)"
+                                    else -> "Console"
+                                }
+                            )
                         }
                     }
                 }
             }
+        }
+
+        // Pinned keyboard: docked under the editor so it never covers the code.
+        if (showKeyboard && kbPinned) {
+            FloatingKeyboard(
+                onKey = { key, extend ->
+                    keySeq += 1
+                    keyQueue.add(KeyCommand(keySeq, key, extend))
+                },
+                systemKeyboardHidden = true,
+                onToggleSystemKeyboard = {},
+                onClose = { showKeyboard = false },
+                pinned = true,
+                onTogglePin = { kbPinned = false },
+            )
         }
     }
 
@@ -537,7 +591,7 @@ fun EditorScreen(
         BoardOptionsDialog(state = opts, onDismiss = onDismissBoardOptions, onSave = onSaveBoardOptions)
     }
 
-    if (showKeyboard) {
+    if (showKeyboard && !kbPinned) {
         FloatingKeyboard(
             onKey = { key, extend ->
                 keySeq += 1
@@ -549,6 +603,11 @@ fun EditorScreen(
                 if (hideSystemKeyboard) systemKeyboard?.hide()
             },
             onClose = { showKeyboard = false },
+            pinned = false,
+            onTogglePin = {
+                kbPinned = true
+                systemKeyboard?.hide()
+            },
         )
     }
     }
@@ -572,27 +631,21 @@ fun EditorScreen(
         }
     }
 
-    if (showConsoleSheet) {
-        val consoleSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-        ModalBottomSheet(onDismissRequest = { showConsoleSheet = false }, sheetState = consoleSheetState) {
-            Box(modifier = Modifier.height(if (consoleExpanded) screenHeight * 0.85f else 380.dp)) {
-                BuildConsolePane(
-                    liveLog = liveBuildLog,
-                    buildResult = lastBuildResult,
-                    expanded = consoleExpanded,
-                    onToggleExpand = { consoleExpanded = !consoleExpanded },
-                    exportItems = exportItems,
-                    onExport = onExport,
-                    onDiagnosticClick = { file, _ ->
-                        val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
-                        if (match != null) {
-                            onOpenTab(match.relativePath)
-                            showConsoleSheet = false
-                        }
-                    },
-                )
-            }
+    exampleGroups?.let { groups ->
+        ExamplesDialog(groups = groups, onPick = onPickExample, onDismiss = onDismissExamples)
+    }
+
+    pendingBinary?.let { (uri, label) ->
+        if (!isPicoBoard) {
+            BinaryUploadDialog(
+                family = activeBoard?.family,
+                fileLabel = label,
+                onConfirm = { offset ->
+                    pendingBinary = null
+                    onUploadBinary(uri, offset, null)
+                },
+                onDismiss = { pendingBinary = null },
+            )
         }
     }
 
@@ -924,6 +977,35 @@ private fun extractErrorText(liveLog: String, buildResult: BuildResult?): String
     return if (all.isEmpty()) liveLog.lineSequence().toList().takeLast(40).joinToString("\n") else all.joinToString("\n")
 }
 
+/** Drag bar between editor and console (drag = resize like a window, double tap = maximize / restore). */
+@Composable
+private fun ConsoleResizeHandle(onDragDp: (Float) -> Unit, onDoubleTap: () -> Unit) {
+    val density = LocalDensity.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { change, dy ->
+                    change.consume()
+                    onDragDp(dy / density.density)
+                }
+            }
+            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { onDoubleTap() }) }
+            .testTag("console_resize_handle"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(48.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.outline),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BuildConsolePane(
@@ -932,6 +1014,7 @@ private fun BuildConsolePane(
     onDiagnosticClick: (String, Int) -> Unit,
     expanded: Boolean = false,
     onToggleExpand: (() -> Unit)? = null,
+    onClose: (() -> Unit)? = null,
     exportItems: List<com.example.ardroid.uploader.FirmwareExporter.ExportItem> = emptyList(),
     onExport: (com.example.ardroid.uploader.FirmwareExporter.ExportItem, Uri) -> Unit = { _, _ -> },
 ) {
@@ -957,26 +1040,12 @@ private fun BuildConsolePane(
         copiedLabel = label
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Build Output & Diagnostics", style = MaterialTheme.typography.titleSmall)
-            if (buildResult != null) {
-                Text(
-                    text = if (buildResult.success) "SUCCEEDED (${buildResult.durationMs} ms)"
-                    else "FAILED (exit ${buildResult.exitCode}, ${buildResult.durationMs} ms)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (buildResult.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
-                )
-            }
-        }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             TextButton(
                 onClick = { copy(liveLog, "Log copied") },
@@ -985,7 +1054,7 @@ private fun BuildConsolePane(
             ) {
                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Copy all", style = MaterialTheme.typography.labelMedium)
+                Text("Copy", style = MaterialTheme.typography.labelMedium)
             }
             TextButton(
                 onClick = { copy(extractErrorText(liveLog, buildResult), "Errors copied") },
@@ -994,7 +1063,7 @@ private fun BuildConsolePane(
             ) {
                 Icon(Icons.Default.Error, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Copy errors", style = MaterialTheme.typography.labelMedium)
+                Text("Errors", style = MaterialTheme.typography.labelMedium)
             }
             Box {
                 TextButton(
@@ -1026,47 +1095,74 @@ private fun BuildConsolePane(
             copiedLabel?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
             }
+            if (buildResult != null) {
+                Text(
+                    text = if (buildResult.success) "OK ${buildResult.durationMs} ms" else "FAILED",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (buildResult.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                )
+            }
             if (onToggleExpand != null) {
-                IconButton(onClick = onToggleExpand, modifier = Modifier.testTag("toggle_console_expand")) {
+                IconButton(onClick = onToggleExpand, modifier = Modifier.size(36.dp).testTag("toggle_console_expand")) {
                     Icon(
                         if (expanded) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
-                        contentDescription = if (expanded) "Collapse console" else "Expand console",
+                        contentDescription = if (expanded) "Restore console size" else "Maximize console",
                     )
+                }
+            }
+            if (onClose != null) {
+                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Hide console")
                 }
             }
         }
 
-        if (buildResult != null && buildResult.diagnostics.isNotEmpty()) {
-            LazyColumn(modifier = Modifier.heightIn(max = if (expanded) 180.dp else 72.dp)) {
-                items(buildResult.diagnostics) { diag ->
-                    val line = "${diag.file}:${diag.line}: ${diag.message}"
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = { onDiagnosticClick(diag.file, diag.line) },
-                                onLongClick = { copy(line, "Line copied") },
+        // The same messages are already in the log below, so the issue list is folded away until asked for.
+        val diags = buildResult?.diagnostics.orEmpty()
+        if (diags.isNotEmpty()) {
+            val errors = diags.count { it.severity == DiagnosticSeverity.ERROR }
+            val warnings = diags.size - errors
+            TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+                Icon(
+                    if (showDiagnostics) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("$errors error(s), $warnings warning(s) - tap to jump to the line", style = MaterialTheme.typography.labelMedium)
+            }
+            if (showDiagnostics) {
+                LazyColumn(modifier = Modifier.heightIn(max = if (expanded) 180.dp else 90.dp)) {
+                    items(diags) { diag ->
+                        val line = "${diag.file}:${diag.line}: ${diag.message}"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onDiagnosticClick(diag.file, diag.line) },
+                                    onLongClick = { copy(line, "Line copied") },
+                                )
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (diag.severity == DiagnosticSeverity.ERROR) Icons.Default.Error else Icons.Default.Warning,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (diag.severity == DiagnosticSeverity.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
                             )
-                            .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (diag.severity == DiagnosticSeverity.ERROR) Icons.Default.Error else Icons.Default.Warning,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = if (diag.severity == DiagnosticSeverity.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = if (expanded) Int.MAX_VALUE else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
         }
 
         val consoleScroll = rememberScrollState()

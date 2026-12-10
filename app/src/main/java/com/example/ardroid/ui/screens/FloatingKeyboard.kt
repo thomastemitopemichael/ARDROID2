@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Opacity
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -162,9 +163,12 @@ fun FloatingKeyboard(
     systemKeyboardHidden: Boolean,
     onToggleSystemKeyboard: () -> Unit,
     onClose: () -> Unit,
+    pinned: Boolean = false,
+    onTogglePin: () -> Unit = {},
 ) {
     val density = LocalDensity.current
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    // Pinned = docked to the bottom of the editor: fixed place, does not cover the code, system keyboard stays away.
+    BoxWithConstraints(modifier = if (pinned) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
         val maxW = with(density) { maxWidth.toPx() }
         val maxH = with(density) { maxHeight.toPx() }
         val minW = with(density) { 250.dp.toPx() }
@@ -172,7 +176,7 @@ fun FloatingKeyboard(
         val margin = with(density) { 12.dp.toPx() }
 
         var w by rememberSaveable { mutableStateOf(with(density) { 340.dp.toPx() }) }
-        var h by rememberSaveable { mutableStateOf(with(density) { 250.dp.toPx() }) }
+        var h by rememberSaveable(pinned) { mutableStateOf(with(density) { (if (pinned) 230.dp else 250.dp).toPx() }) }
         var x by rememberSaveable { mutableStateOf(-1f) }
         var y by rememberSaveable { mutableStateOf(-1f) }
         var layer by rememberSaveable { mutableStateOf(0) }
@@ -182,7 +186,7 @@ fun FloatingKeyboard(
         var shift by remember { mutableStateOf(false) }
 
         // Keep the keyboard on screen whatever the container size (rotation, split screen).
-        val widthPx = w.coerceIn(minOf(minW, maxW), maxW)
+        val widthPx = if (pinned) maxW else w.coerceIn(minOf(minW, maxW), maxW)
         val heightPx = h.coerceIn(minOf(minH, maxH), maxH)
         LaunchedEffect(maxW, maxH) {
             if (x < 0f) x = (maxW - widthPx - margin).coerceAtLeast(0f)
@@ -203,13 +207,20 @@ fun FloatingKeyboard(
             color = MaterialTheme.colorScheme.surfaceVariant,
             shadowElevation = 10.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            modifier = Modifier
-                .offset { IntOffset(cx.roundToInt(), cy.roundToInt()) }
-                .size(
-                    width = with(density) { widthPx.toDp() },
-                    height = if (collapsed) headerHeight else with(density) { heightPx.toDp() },
-                )
-                .graphicsLayer { alpha = ALPHA_LEVELS[alphaLevel] },
+            modifier = (
+                if (pinned) {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(if (collapsed) headerHeight else with(density) { heightPx.toDp() })
+                } else {
+                    Modifier
+                        .offset { IntOffset(cx.roundToInt(), cy.roundToInt()) }
+                        .size(
+                            width = with(density) { widthPx.toDp() },
+                            height = if (collapsed) headerHeight else with(density) { heightPx.toDp() },
+                        )
+                }
+                ).graphicsLayer { alpha = if (pinned) 1f else ALPHA_LEVELS[alphaLevel] },
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -219,8 +230,8 @@ fun FloatingKeyboard(
                             .fillMaxWidth()
                             .height(headerHeight)
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                            .pointerInput(maxW, maxH, widthPx, heightPx) {
-                                detectDragGestures { change, drag ->
+                            .pointerInput(maxW, maxH, widthPx, heightPx, pinned) {
+                                if (!pinned) detectDragGestures { change, drag ->
                                     change.consume()
                                     x = (x + drag.x).coerceIn(0f, (maxW - widthPx).coerceAtLeast(0f))
                                     y = (y + drag.y).coerceIn(0f, (maxH - heightPx).coerceAtLeast(0f))
@@ -253,14 +264,22 @@ fun FloatingKeyboard(
                         }
                         Box(modifier = Modifier.weight(1f))
                         HeaderIcon(
-                            if (systemKeyboardHidden) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
-                            if (systemKeyboardHidden) "Use system keyboard" else "Hide system keyboard",
-                            onToggleSystemKeyboard,
-                            highlighted = systemKeyboardHidden,
+                            Icons.Default.PushPin,
+                            if (pinned) "Unpin (float again)" else "Pin: dock at the bottom and keep the system keyboard away",
+                            onTogglePin,
+                            highlighted = pinned,
                         )
-                        HeaderIcon(Icons.Default.Opacity, "Change transparency", {
-                            alphaLevel = (alphaLevel + 1) % ALPHA_LEVELS.size
-                        })
+                        if (!pinned) {
+                            HeaderIcon(
+                                if (systemKeyboardHidden) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
+                                if (systemKeyboardHidden) "Use system keyboard" else "Hide system keyboard",
+                                onToggleSystemKeyboard,
+                                highlighted = systemKeyboardHidden,
+                            )
+                            HeaderIcon(Icons.Default.Opacity, "Change transparency", {
+                                alphaLevel = (alphaLevel + 1) % ALPHA_LEVELS.size
+                            })
+                        }
                         HeaderIcon(
                             if (collapsed) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
                             if (collapsed) "Expand keyboard" else "Collapse keyboard",
@@ -321,11 +340,16 @@ fun FloatingKeyboard(
                     val handleColor = MaterialTheme.colorScheme.primary
                     Canvas(
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
+                            .align(if (pinned) Alignment.TopEnd else Alignment.BottomEnd)
                             .size(26.dp)
-                            .pointerInput(maxW, maxH) {
+                            .pointerInput(maxW, maxH, pinned) {
                                 detectDragGestures { change, drag ->
                                     change.consume()
+                                    if (pinned) {
+                                        // docked: dragging the corner up makes the keyboard taller
+                                        h = (h - drag.y).coerceIn(minOf(minH, maxH), maxH * 0.8f)
+                                        return@detectDragGestures
+                                    }
                                     w = (w + drag.x).coerceIn(minOf(minW, maxW), (maxW - x).coerceAtLeast(minOf(minW, maxW)))
                                     h = (h + drag.y).coerceIn(minOf(minH, maxH), (maxH - y).coerceAtLeast(minOf(minH, maxH)))
                                 }
