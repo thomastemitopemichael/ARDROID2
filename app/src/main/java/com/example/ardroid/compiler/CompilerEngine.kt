@@ -494,7 +494,9 @@ class CompilerEngine(
                         add("-DARDUINO_${avrProp("build.board", board.buildBoard)}")
                         add("-DARDUINO_ARCH_AVR")
                         add("-g")
-                        add("-flto")
+                        // No -flto on Android: LTO needs liblto_plugin.so / lto-wrapper / lto1 located relative to
+                        // the real (nativeLibraryDir) binary path, which breaks through our symlinks
+                        // ("avr-gcc-ar: Cannot find plugin 'liblto_plugin.so'"). Plain objects + plain ar work.
                         // Menu-dependent defines from boards.txt, with {build.x} placeholders expanded.
                         val extra = Regex("""\{([^}]+)\}""").replace(avrProp("build.extra_flags", "")) { m ->
                             avrProp(m.groupValues[1], "")
@@ -582,7 +584,9 @@ class CompilerEngine(
                 }
 
                 if (coreObjects.isNotEmpty()) {
-                    val ar = resolveSiblingOrTool(compilerExec, "g++", "gcc-ar", customToolchainDir)
+                    // Plain binutils ar (avr-ar), same reasoning as the ESP32 path: gcc-ar needs the LTO plugin.
+                    val ar = resolveSiblingOrTool(compilerExec, "g++", "ar", customToolchainDir)
+                        ?: resolveSiblingOrTool(compilerExec, "g++", "gcc-ar", customToolchainDir)
                     val coreArchive = File(buildOutDir, "core.a")
                     val arRc = if (ar == null) 127 else runProcessStreaming(
                         listOf(ar.absolutePath, "rcs", coreArchive.absolutePath) + coreObjects.map { it.absolutePath },
@@ -602,7 +606,7 @@ class CompilerEngine(
                 val linkCmd = buildList {
                     add(cCompiler.absolutePath)
                     if (board.family == PlatformFamily.ARDUINO_AVR) {
-                        addAll(listOf("-mmcu=$avrMcu", "-Os", "-g", "-flto", "-fuse-linker-plugin"))
+                        addAll(listOf("-mmcu=$avrMcu", "-Os", "-g"))
                     }
                     add("-Wl,--gc-sections")
                     add("-o")
