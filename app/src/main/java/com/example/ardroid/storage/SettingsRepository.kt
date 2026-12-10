@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -24,6 +25,8 @@ data class IdeSettings(
     val autoIndent: Boolean = true,
     val showCompileStages: Boolean = true,
     val serialBaudRate: Int = 115200,
+    /** AVR (STK500v1) upload baud; 0 = automatic fallback across 115200 / 57600 / 19200. */
+    val avrUploadBaud: Int = 0,
     val serialFontSizeSp: Int = 13,
     val serialShowTimestamps: Boolean = true,
     val serialAutoScroll: Boolean = true,
@@ -45,6 +48,7 @@ class SettingsRepository(private val context: Context) {
         val AUTO_INDENT = booleanPreferencesKey("auto_indent")
         val SHOW_COMPILE_STAGES = booleanPreferencesKey("show_compile_stages")
         val SERIAL_BAUD = intPreferencesKey("serial_baud")
+        val AVR_UPLOAD_BAUD = intPreferencesKey("avr_upload_baud")
         val SERIAL_FONT_SIZE = intPreferencesKey("serial_font_size")
         val SERIAL_TIMESTAMPS = booleanPreferencesKey("serial_timestamps")
         val SERIAL_AUTO_SCROLL = booleanPreferencesKey("serial_auto_scroll")
@@ -52,6 +56,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_PROJECT_ID = stringPreferencesKey("last_project_id")
         val CUSTOM_TOOLCHAIN_DIR = stringPreferencesKey("custom_toolchain_dir")
         val VERIFIED_TOOLCHAINS_JSON = stringPreferencesKey("verified_toolchains_json")
+        val FOLD_STATE_JSON = stringPreferencesKey("code_fold_state_json")
     }
 
     val settingsFlow: Flow<IdeSettings> = context.ardroidPrefs.data.map { prefs ->
@@ -67,6 +72,7 @@ class SettingsRepository(private val context: Context) {
             autoIndent = prefs[Keys.AUTO_INDENT] ?: true,
             showCompileStages = prefs[Keys.SHOW_COMPILE_STAGES] ?: true,
             serialBaudRate = prefs[Keys.SERIAL_BAUD] ?: 115200,
+            avrUploadBaud = prefs[Keys.AVR_UPLOAD_BAUD] ?: 0,
             serialFontSizeSp = prefs[Keys.SERIAL_FONT_SIZE] ?: 13,
             serialShowTimestamps = prefs[Keys.SERIAL_TIMESTAMPS] ?: true,
             serialAutoScroll = prefs[Keys.SERIAL_AUTO_SCROLL] ?: true,
@@ -107,6 +113,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSerialBaudRate(baud: Int) {
         context.ardroidPrefs.edit { it[Keys.SERIAL_BAUD] = baud }
+    }
+
+    suspend fun setAvrUploadBaud(baud: Int) {
+        context.ardroidPrefs.edit { it[Keys.AVR_UPLOAD_BAUD] = baud.coerceAtLeast(0) }
     }
 
     suspend fun setSerialFontSize(sizeSp: Int) {
@@ -152,5 +162,31 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.VERIFIED_TOOLCHAINS_JSON] = json.encodeToString(current)
             }
         }
+    }
+
+    // --- Code folding, remembered per project file across restarts ---
+
+    private fun decodeFolds(raw: String?): Map<String, List<Int>> =
+        raw?.let { runCatching { json.decodeFromString<Map<String, List<Int>>>(it) }.getOrNull() }.orEmpty()
+
+    /** Collapsed fold start lines last saved for [key] (see [foldKey]); empty when none. */
+    suspend fun loadFolds(key: String): Set<Int> {
+        val prefs = context.ardroidPrefs.data.first()
+        return decodeFolds(prefs[Keys.FOLD_STATE_JSON])[key].orEmpty().toSet()
+    }
+
+    suspend fun saveFolds(key: String, collapsedStartLines: Set<Int>) {
+        context.ardroidPrefs.edit { prefs ->
+            val current = LinkedHashMap(decodeFolds(prefs[Keys.FOLD_STATE_JSON]))
+            current.remove(key) // re-insert last so the most recently folded files are kept when trimming
+            if (collapsedStartLines.isNotEmpty()) current[key] = collapsedStartLines.sorted()
+            while (current.size > MAX_FOLD_FILES) current.remove(current.keys.first())
+            prefs[Keys.FOLD_STATE_JSON] = json.encodeToString(current as Map<String, List<Int>>)
+        }
+    }
+
+    companion object {
+        private const val MAX_FOLD_FILES = 2000
+        fun foldKey(projectId: String, relativePath: String) = "$projectId|$relativePath"
     }
 }
