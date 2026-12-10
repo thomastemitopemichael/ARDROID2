@@ -113,6 +113,13 @@ class Sim:
             rel = op & 0xFFF
             if rel & 0x800: rel -= 0x1000
             self.push(self.pc & 0xFF); self.push(self.pc >> 8); self.pc = (self.pc + rel) & 0xFFFF; return
+        zreg = self.r(30) | (self.r(31) << 8)
+        if (op & 0xFE0F) == 0x8000: self.setr(d5, self.ld(zreg)); return                              # LD Rd,Z
+        if (op & 0xFE0F) == 0x8200: self.st(zreg, self.r(d5)); return                                 # ST Z,Rr
+        if (op & 0xFE0F) == 0x9001:                                                                   # LD Rd,Z+
+            v = self.ld(zreg); z2 = (zreg + 1) & 0xFFFF; self.setr(30, z2 & 0xFF); self.setr(31, z2 >> 8); self.setr(d5, v); return
+        if (op & 0xFE0F) == 0x9201:                                                                   # ST Z+,Rr
+            self.st(zreg, self.r(d5)); z2 = (zreg + 1) & 0xFFFF; self.setr(30, z2 & 0xFF); self.setr(31, z2 >> 8); return
         if (op & 0xFE0F) == 0x9000: self.setr(d5, self.ld(self.f[self.pc])); self.pc += 1; return   # LDS
         if (op & 0xFE0F) == 0x9200: self.st(self.f[self.pc], self.r(d5)); self.pc += 1; return        # STS
         if (op & 0xFE0F) == 0x920F: self.push(self.r(d5)); return
