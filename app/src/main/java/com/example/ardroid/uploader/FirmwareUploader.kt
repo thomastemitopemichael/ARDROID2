@@ -55,6 +55,7 @@ class FirmwareUploader(
         picoMountTreeUri: Uri? = null,
         allArtifacts: List<BuildArtifact> = emptyList(),
         flashBaud: Int? = null,
+        espFlashOffset: Int? = null,
         onProgress: (Float, String) -> Unit,
     ): UploadResult = withContext(Dispatchers.IO) {
         val log = StringBuilder()
@@ -126,7 +127,7 @@ class FirmwareUploader(
 
         return@withContext when (board.family) {
             PlatformFamily.ARDUINO_AVR -> uploadAvr(board, artifactFile, deviceId, ::emit)
-            PlatformFamily.ESP32 -> uploadEsp32(board, artifactFile, allArtifacts, deviceId, flashBaud, ::emit)
+            PlatformFamily.ESP32 -> uploadEsp32(board, artifactFile, allArtifacts, deviceId, flashBaud, espFlashOffset, ::emit)
         }
     }
 
@@ -398,6 +399,7 @@ class FirmwareUploader(
         artifacts: List<BuildArtifact>,
         deviceId: Int,
         flashBaud: Int?,
+        customOffset: Int?,
         emit: (String, Float?) -> Unit,
     ): UploadResult {
         val mcu = board.mcu.lowercase()
@@ -412,63 +414,76 @@ class FirmwareUploader(
         }
         fun readOpt(f: File?): ByteArray? = f?.takeIf { it.isFile && it.length() > 0 }?.readBytes()
 
-        val bootBytes = readOpt(artifacts.firstOrNull { it.format == "BOOTLOADER" }?.let { File(it.absolutePath) })
-        val partBytes = readOpt(artifacts.firstOrNull { it.format == "PARTITIONS" }?.let { File(it.absolutePath) })
-        val bootApp0Bytes = readOpt(File(appFile.parentFile, "boot_app0.bin"))
         val appBytes = readOpt(appFile)
-            ?: return UploadResult(false, "The application image ${appFile.name} is empty. Build the project again.", "")
+            ?: return UploadResult(false, "The file ${appFile.name} is empty.", "")
+        var flashLimit: Long? = null
+        val images = mutableListOf<FlashImage>()
 
-        // ---- Pre-flight: never write an image set that cannot boot ----
-        val chipId = EspImageValidator.chipIdForMcu(mcu)
-        EspImageValidator.checkImage(appBytes, chipId)?.let {
-            return fail("The application image is not valid: $it. Build the project again.")
-        }
-        if (bootBytes != null) {
-            EspImageValidator.checkImage(bootBytes, chipId)?.let {
-                return fail("The bootloader image is not valid: $it. Build the project again.")
+        if (customOffset != null) {
+            // A binary the user picked (precompiled): written as-is at the chosen address, nothing else is touched.
+            if (appBytes.size >= 4 && (appBytes[0].toInt() and 0xFF) != 0xE9 && customOffset != 0) {
+                record("Note: the file does not start with the 0xE9 ESP image marker; flashing it anyway as requested.")
             }
-        }
+            images.add(FlashImage(appFile.name, customOffset, appBytes))
+            record("Flashing ${appFile.name} (${appBytes.size} bytes) at 0x%08x".format(customOffset))
+        } else {
+            val bootBytes = readOpt(artifacts.firstOrNull { it.format == "BOOTLOADER" }?.let { File(it.absolutePath) })
+            val partBytes = readOpt(artifacts.firstOrNull { it.format == "PARTITIONS" }?.let { File(it.absolutePath) })
+            val bootApp0Bytes = readOpt(File(appFile.parentFile, "boot_app0.bin"))
 
-        val flashLimit = EspImageValidator.flashSizeBytes(bootBytes ?: appBytes)
-        var appOffset = 0x10000
-        var otaDataOffset = 0xE000
-        if (partBytes != null) {
-            val table = EspImageValidator.parsePartitionTable(partBytes)
-            table.error?.let { return fail("The partition table is not valid: $it.") }
-            val apps = table.entries.filter { it.type == 0 }
-            val firstApp = apps.filter { it.subtype == 0x00 }.minByOrNull { it.offset }
-                ?: apps.filter { it.subtype == 0x10 }.minByOrNull { it.offset }
-                ?: apps.minByOrNull { it.offset }
-                ?: return fail("The partition table has no app partition, so nothing could start.")
-            appOffset = firstApp.offset.toInt()
-            if (appBytes.size > firstApp.size) {
-                return fail(
-                    "The firmware (${appBytes.size / 1024} KB) is bigger than the app partition " +
-                        "(${firstApp.size / 1024} KB). Choose a partition scheme with a larger app in Board options."
-                )
+            // ---- Pre-flight: never write an image set that cannot boot ----
+            val chipId = EspImageValidator.chipIdForMcu(mcu)
+            EspImageValidator.checkImage(appBytes, chipId)?.let {
+                return fail("The application image is not valid: $it. Build the project again.")
             }
-            table.entries.firstOrNull { it.type == 1 && it.subtype == 0x00 }?.let { otaDataOffset = it.offset.toInt() }
-            if (flashLimit != null) {
-                val over = table.entries.firstOrNull { (it.type == 0 || it.type == 1) && it.offset + it.size > flashLimit }
-                if (over != null) {
-                    return fail(
-                        "Partition '${over.name}' ends at 0x${(over.offset + over.size).toString(16)}, beyond the " +
-                            "${flashLimit shr 20} MB of flash this build was made for. Set Flash size and Partition scheme " +
-                            "in Board options to match your chip, then build again."
-                    )
+            if (bootBytes != null) {
+                EspImageValidator.checkImage(bootBytes, chipId)?.let {
+                    return fail("The bootloader image is not valid: $it. Build the project again.")
                 }
             }
-        } else {
-            record("Note: no partition table in the build output; the application is written at 0x10000 only.")
-        }
 
-        val images = mutableListOf<FlashImage>()
-        if (bootBytes != null) images.add(FlashImage("bootloader", bootloaderOffset(mcu), bootBytes))
-        if (partBytes != null) images.add(FlashImage("partition table", 0x8000, partBytes))
-        if (bootApp0Bytes != null) images.add(FlashImage("boot_app0", otaDataOffset, bootApp0Bytes))
-        images.add(FlashImage("application", appOffset, appBytes))
-        if (images.size < 4) {
-            record("Note: only ${images.joinToString { it.name }} found in the build output.")
+            val limit = EspImageValidator.flashSizeBytes(bootBytes ?: appBytes)
+            flashLimit = limit
+            var appOffset = 0x10000
+            var otaDataOffset = 0xE000
+            if (partBytes != null) {
+                val table = EspImageValidator.parsePartitionTable(partBytes)
+                table.error?.let { return fail("The partition table is not valid: $it.") }
+                val apps = table.entries.filter { it.type == 0 }
+                val firstApp = apps.filter { it.subtype == 0x00 }.minByOrNull { it.offset }
+                    ?: apps.filter { it.subtype == 0x10 }.minByOrNull { it.offset }
+                    ?: apps.minByOrNull { it.offset }
+                    ?: return fail("The partition table has no app partition, so nothing could start.")
+                appOffset = firstApp.offset.toInt()
+                if (appBytes.size > firstApp.size) {
+                    return fail(
+                        "The firmware (${appBytes.size / 1024} KB) is bigger than the app partition " +
+                            "(${firstApp.size / 1024} KB). Choose a partition scheme with a larger app in Board options."
+                    )
+                }
+                table.entries.firstOrNull { it.type == 1 && it.subtype == 0x00 }?.let { otaDataOffset = it.offset.toInt() }
+                if (limit != null) {
+                    val over = table.entries.firstOrNull { (it.type == 0 || it.type == 1) && it.offset + it.size > limit }
+                    if (over != null) {
+                        return fail(
+                            "Partition '${over.name}' ends at 0x${(over.offset + over.size).toString(16)}, beyond the " +
+                                "${limit shr 20} MB of flash this build was made for. Set Flash size and Partition scheme " +
+                                "in Board options to match your chip, then build again."
+                        )
+                    }
+                }
+            } else {
+                record("Note: no partition table in the build output; the application is written at 0x10000 only.")
+            }
+
+            if (bootBytes != null) images.add(FlashImage("bootloader", bootloaderOffset(mcu), bootBytes))
+            if (partBytes != null) images.add(FlashImage("partition table", 0x8000, partBytes))
+            if (bootApp0Bytes != null) images.add(FlashImage("boot_app0", otaDataOffset, bootApp0Bytes))
+            images.add(FlashImage("application", appOffset, appBytes))
+            if (images.size < 4) {
+                record("Note: only ${images.joinToString { it.name }} found in the build output.")
+            }
+
         }
 
         val conn = usbManager.openConnection(deviceId, 115200).getOrElse {
