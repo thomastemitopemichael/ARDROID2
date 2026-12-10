@@ -483,6 +483,7 @@ fun ArdroidApp(
                                         onSetAutoSave = { v -> scope.launch { viewModel.settingsRepo.setAutoSave(v) } },
                                         onSetAutoIndent = { v -> scope.launch { viewModel.settingsRepo.setAutoIndent(v) } },
                                         onSetShowCompileStages = { v -> scope.launch { viewModel.settingsRepo.setShowCompileStages(v) } },
+                                        onSetAvrUploadBaud = { v -> scope.launch { viewModel.settingsRepo.setAvrUploadBaud(v) } },
                                         onSetCustomToolchainDir = { path ->
                                             scope.launch {
                                                 viewModel.settingsRepo.setCustomToolchainDir(path)

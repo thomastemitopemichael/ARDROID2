@@ -402,11 +402,15 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             val text = projectManager.readFile(proj, relativePath)
+            val savedFolds = runCatching {
+                settingsRepo.loadFolds(SettingsRepository.foldKey(proj.id, relativePath))
+            }.getOrDefault(emptySet())
             val tab = EditorTab(
                 relativePath = relativePath,
                 fileName = relativePath.substringAfterLast('/'),
                 content = text,
                 isDirty = false,
+                collapsedFoldStartLines = savedFolds,
             )
             _openTabs.value = _openTabs.value + tab
             _activeTabPath.value = relativePath
@@ -510,6 +514,10 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         }
         tabs[idx] = tab.copy(collapsedFoldStartLines = nextFolds)
         _openTabs.value = tabs
+        val proj = _activeProject.value ?: return
+        viewModelScope.launch {
+            runCatching { settingsRepo.saveFolds(SettingsRepository.foldKey(proj.id, tab.relativePath), nextFolds) }
+        }
     }
 
     fun saveAllOpenTabs() {
@@ -797,6 +805,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 allArtifacts = artifacts,
                 flashBaud = flashBaud,
                 espFlashOffset = espOffset,
+                avrBaud = flashBaud ?: settings.value.avrUploadBaud.takeIf { it > 0 },
             ) { pct, msg ->
                 _uploadProgress.value = pct
                 _uploadUi.update { st ->
