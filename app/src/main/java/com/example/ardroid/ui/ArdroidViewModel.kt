@@ -553,7 +553,52 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
 
     // --- Compilation & Upload ---
 
-    fun startBuild() {
+    private val buildCache = com.example.ardroid.compiler.BuildCache(storage)
+
+    // --- Visible output folder (sketches, binaries, libraries) ---
+    private val outputFolder = com.example.ardroid.storage.OutputFolder(getApplication())
+    private val _outputFolderLabel = MutableStateFlow(outputFolder.label())
+    val outputFolderLabel: StateFlow<String?> = _outputFolderLabel.asStateFlow()
+
+    fun setOutputFolder(uri: Uri?) {
+        outputFolder.setTree(uri)
+        _outputFolderLabel.value = outputFolder.label()
+        _snackbarMessage.value = if (uri == null) "Output folder removed" else "Output folder: ${outputFolder.label()}/ARDROID"
+    }
+
+    /** Copies the current sketch into the output folder. */
+    fun saveSketchToOutputFolder() {
+        val proj = _activeProject.value ?: return
+        if (!outputFolder.isSet()) { _snackbarMessage.value = "Choose an output folder first (\u22EE menu)"; return }
+        saveAllOpenTabs()
+        viewModelScope.launch {
+            val n = withContext(Dispatchers.IO) {
+                _openTabs.value.filter { it.isDirty }.forEach { projectManager.writeFile(proj, it.relativePath, it.content) }
+                outputFolder.saveSketch(proj.name, File(proj.rootPath))
+            }
+            _snackbarMessage.value = "Saved $n file(s) to ${outputFolder.label()}/ARDROID/Sketches/${proj.name}"
+        }
+    }
+
+    fun exportLibrariesToOutputFolder() {
+        if (!outputFolder.isSet()) { _snackbarMessage.value = "Choose an output folder first (\u22EE menu)"; return }
+        viewModelScope.launch {
+            _snackbarMessage.value = "Copying libraries ..."
+            val n = withContext(Dispatchers.IO) { outputFolder.saveLibraries(storage.librariesDir) }
+            _snackbarMessage.value = "Copied $n librar${if (n == 1) "y" else "ies"} to ${outputFolder.label()}/ARDROID/Libraries"
+        }
+    }
+
+    /** Removes every stored build so the next Compile starts from scratch. */
+    fun clearBuildCache() {
+        viewModelScope.launch {
+            val freed = withContext(Dispatchers.IO) { buildCache.clear() }
+            _snackbarMessage.value = "Build cache cleared (${freed / 1024} KB freed)"
+        }
+    }
+
+    /** [ignoreCache] = true recompiles even if an identical build is stored. */
+    fun startBuild(ignoreCache: Boolean = false) {
         val proj = _activeProject.value ?: return
         val board = boardRepo.getBoardById(proj.targetBoardId) ?: boards.value.firstOrNull() ?: return
         if (_isBuilding.value) return
@@ -564,16 +609,44 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         _lastBuildResult.value = null
 
         buildJob = viewModelScope.launch {
-            val result = compilerEngine.compileProject(
-                project = proj,
-                board = board,
-                customToolchainDir = settings.value.customToolchainDir,
-            ) { line ->
-                val shown = if (settings.value.showCompileStages) com.example.ardroid.compiler.BuildStages.translate(line) ?: line else line
-                _liveBuildLog.value = _liveBuildLog.value + shown + "\n"
+            val outDir = File(storage.buildsDir, proj.id)
+            // Make sure the cache key sees exactly what the compiler will see.
+            _openTabs.value.filter { it.isDirty }.forEach { projectManager.writeFile(proj, it.relativePath, it.content) }
+            val key = withContext(Dispatchers.IO) {
+                runCatching { buildCache.keyFor(proj, board, settings.value.customToolchainDir) }.getOrNull()
+            }
+            val hit = if (!ignoreCache && key != null) withContext(Dispatchers.IO) { buildCache.restore(key, outDir) } else null
+            val result = if (hit != null) {
+                _liveBuildLog.value += "[CACHE] Same code, board and options as a previous successful build: " +
+                    "reused the stored binaries, nothing was recompiled. (Use Rebuild in the \u22EE menu to force a full compile.)\n"
+                hit.result.copy(durationMs = 0L)
+            } else {
+                compilerEngine.compileProject(
+                    project = proj,
+                    board = board,
+                    customToolchainDir = settings.value.customToolchainDir,
+                ) { line ->
+                    val shown = if (settings.value.showCompileStages) com.example.ardroid.compiler.BuildStages.translate(line) ?: line else line
+                    _liveBuildLog.value = _liveBuildLog.value + shown + "\n"
+                }
+            }
+            if (hit == null && key != null && result.success) {
+                withContext(Dispatchers.IO) { buildCache.store(key, result, outDir) }
             }
             _lastBuildResult.value = result
             _isBuilding.value = false
+            if (result.success && outputFolder.isSet()) {
+                // Keep a copy of the binaries (and the sketch) in the folder the user can see.
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        outputFolder.saveSketch(proj.name, File(proj.rootPath))
+                        outputFolder.saveBinaries(board, proj.name, result.artifacts)
+                    }.getOrDefault(emptyList())
+                }
+                if (saved.isNotEmpty()) {
+                    _liveBuildLog.value += "[OUTPUT] Saved to ${outputFolder.label()}/ARDROID/Binaries/${proj.name}: ${saved.joinToString()}\n"
+                }
+            }
             if (result.success && result.verifiedToolchainId != null && result.verifiedCompilationSummary != null) {
                 settingsRepo.recordVerifiedToolchainCompilation(
                     result.verifiedToolchainId,
@@ -610,10 +683,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
     fun uploadLastBuild(picoMountTreeUri: Uri? = null) {
         val proj = _activeProject.value ?: return
         val baseBoard = boardRepo.getBoardById(proj.targetBoardId) ?: return
-        val board = boardWithChosenUploadSpeed(proj, baseBoard)
-        // Only a speed the user picked in the board options is used for flashing; otherwise the safe default.
-        val flashBaud = board.uploadSpeed.takeIf { it != baseBoard.uploadSpeed }
-        val isPico = board.family == PlatformFamily.RP_PICO || board.family == PlatformFamily.RP_PICO2
+        val isPico = baseBoard.family == PlatformFamily.RP_PICO || baseBoard.family == PlatformFamily.RP_PICO2
 
         val artifacts = _lastBuildResult.value?.artifacts.orEmpty()
         // The result also lists partition table / bootloader / ELF; the thing to flash is the firmware image.
@@ -626,6 +696,77 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
             _snackbarMessage.value = "Nothing to upload yet. Tap Compile first and wait for it to succeed."
             return
         }
+        performUpload(proj, baseBoard, artifact, artifacts, picoMountTreeUri, null)
+    }
+
+    /**
+     * Flashes a precompiled file the user picked (.bin for ESP32 at [espOffset], .hex for AVR, .uf2 for Pico).
+     * Nothing is compiled; the project's board decides how the file is written.
+     */
+    fun uploadBinaryFile(uri: Uri, espOffset: Int?, picoMountTreeUri: Uri? = null) {
+        val proj = _activeProject.value ?: return
+        val baseBoard = boardRepo.getBoardById(proj.targetBoardId) ?: return
+        if (_isUploading.value) return
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val picked = withContext(Dispatchers.IO) {
+                runCatching {
+                    var display = "firmware.bin"
+                    ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)?.let { display = it }
+                    }
+                    val safe = display.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+                    val dir = File(ctx.cacheDir, "upload_bin").apply { deleteRecursively(); mkdirs() }
+                    val dest = File(dir, safe)
+                    ctx.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+                        ?: error("Cannot open the selected file")
+                    dest
+                }
+            }
+            val file = picked.getOrElse {
+                _snackbarMessage.value = "Could not read the file: ${it.message}"
+                return@launch
+            }
+            val ext = file.extension.lowercase()
+            val format = when (ext) {
+                "hex", "ihx" -> "IHEX"
+                "uf2" -> "UF2"
+                else -> "BIN"
+            }
+            val expected = when (baseBoard.family) {
+                PlatformFamily.ARDUINO_AVR -> "IHEX"
+                PlatformFamily.ESP32 -> "BIN"
+                PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> "UF2"
+            }
+            if (format != expected) {
+                val want = when (expected) { "IHEX" -> ".hex"; "UF2" -> ".uf2"; else -> ".bin" }
+                _snackbarMessage.value = "${baseBoard.name} needs a $want file, but ${file.name} is a .$ext file."
+                return@launch
+            }
+            val artifact = com.example.ardroid.core.model.BuildArtifact(
+                fileName = file.name,
+                absolutePath = file.absolutePath,
+                format = format,
+                sizeBytes = file.length(),
+                isValid = file.length() > 0,
+                summary = "Precompiled file picked by the user",
+            )
+            performUpload(proj, baseBoard, artifact, listOf(artifact), picoMountTreeUri, espOffset)
+        }
+    }
+
+    private fun performUpload(
+        proj: ProjectEntity,
+        baseBoard: BoardSpec,
+        artifact: com.example.ardroid.core.model.BuildArtifact,
+        artifacts: List<com.example.ardroid.core.model.BuildArtifact>,
+        picoMountTreeUri: Uri?,
+        espOffset: Int?,
+    ) {
+        val board = boardWithChosenUploadSpeed(proj, baseBoard)
+        // Only a speed the user picked in the board options is used for flashing; otherwise the safe default.
+        val flashBaud = board.uploadSpeed.takeIf { it != baseBoard.uploadSpeed }
+        val isPico = board.family == PlatformFamily.RP_PICO || board.family == PlatformFamily.RP_PICO2
         if (_isUploading.value) return
 
         if (!isPico) {
@@ -655,6 +796,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 picoMountTreeUri = picoMountTreeUri,
                 allArtifacts = artifacts,
                 flashBaud = flashBaud,
+                espFlashOffset = espOffset,
             ) { pct, msg ->
                 _uploadProgress.value = pct
                 _uploadUi.update { st ->
@@ -677,6 +819,49 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             _snackbarMessage.value = res.message
+        }
+    }
+
+    // --- Examples ---
+
+    private val exampleRepo = com.example.ardroid.examples.ExampleRepository(storage)
+    private val _exampleGroups = MutableStateFlow<List<com.example.ardroid.examples.ExampleGroup>?>(null)
+    val exampleGroups: StateFlow<List<com.example.ardroid.examples.ExampleGroup>?> = _exampleGroups.asStateFlow()
+
+    fun openExamples() {
+        val proj = _activeProject.value
+        val board = proj?.let { boardRepo.getBoardById(it.targetBoardId) }
+        viewModelScope.launch {
+            _exampleGroups.value = withContext(Dispatchers.IO) { exampleRepo.groupsFor(board) }
+        }
+    }
+
+    fun dismissExamples() { _exampleGroups.value = null }
+
+    /** Creates a new project for the active board that contains the example's files, and opens it. */
+    fun openExample(example: com.example.ardroid.examples.ExampleSketch) {
+        val proj = _activeProject.value
+        val board = proj?.let { boardRepo.getBoardById(it.targetBoardId) } ?: boards.value.firstOrNull() ?: return
+        _exampleGroups.value = null
+        viewModelScope.launch {
+            val files = withContext(Dispatchers.IO) { example.files() }
+            if (files.isEmpty()) {
+                _snackbarMessage.value = "This example has no files"
+                return@launch
+            }
+            val created = projectManager.createProject(
+                example.name, board.family, ProjectBuildSystem.ARDUINO_SKETCH, board.id,
+            )
+            val mainRel = created.activeFileRelativePath
+            val primary = files.keys.firstOrNull { it.substringBeforeLast('.').substringAfterLast('/') == example.name && it.endsWith(".ino") }
+                ?: files.keys.firstOrNull { it.endsWith(".ino") || it.endsWith(".pde") }
+            files.forEach { (rel, text) ->
+                val target = if (rel == primary) mainRel else if (rel.endsWith(".pde")) rel.removeSuffix(".pde") + ".ino" else rel
+                projectManager.writeFile(created, target, text)
+            }
+            openProject(created)
+            refreshStorageSummary()
+            _snackbarMessage.value = "Opened example ${example.name}"
         }
     }
 

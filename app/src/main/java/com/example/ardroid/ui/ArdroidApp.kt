@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.BuildCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
@@ -41,6 +43,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -159,17 +164,38 @@ fun ArdroidApp(
         }
     }
 
+    var railVisible by rememberSaveable { mutableStateOf(true) }
+    var focusMode by rememberSaveable { mutableStateOf(false) }
+    val exampleGroups by viewModel.exampleGroups.collectAsStateWithLifecycle()
+    val outputFolderLabel by viewModel.outputFolderLabel.collectAsStateWithLifecycle()
+    val onEditorRoute = currentDest?.hasRoute(EditorRoute::class) == true
+    val hideChrome = focusMode && onEditorRoute
+
     val activeBoardArch = boards.firstOrNull { it.id == activeProject?.targetBoardId }?.architecture ?: "avr"
 
     ArdroidTheme(darkTheme = settings.darkTheme) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
+            val showRail = useRail && railVisible && !hideChrome
 
             Scaffold(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    TopAppBar(
+                    if (!hideChrome) TopAppBar(
+                        navigationIcon = {
+                            if (useRail) {
+                                IconButton(
+                                    onClick = { railVisible = !railVisible },
+                                    modifier = Modifier.testTag("toggle_sidebar"),
+                                ) {
+                                    Icon(
+                                        if (railVisible) Icons.AutoMirrored.Filled.MenuOpen else Icons.Default.Menu,
+                                        contentDescription = if (railVisible) "Hide sidebar" else "Show sidebar",
+                                    )
+                                }
+                            }
+                        },
                         title = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -232,7 +258,7 @@ fun ArdroidApp(
                     )
                 },
                 bottomBar = {
-                    if (!useRail) {
+                    if (!useRail && !hideChrome) {
                         NavigationBar {
                             phoneBottomItems.forEach { item ->
                                 val selected = currentDest?.hasRoute(item.route::class) == true
@@ -253,7 +279,7 @@ fun ArdroidApp(
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
-                    if (useRail) {
+                    if (showRail) {
                         NavigationRail(
                             modifier = Modifier.fillMaxHeight(),
                         ) {
@@ -332,6 +358,19 @@ fun ArdroidApp(
                                         lastBuildResult = lastBuildResult,
                                         exportItems = remember(lastBuildResult, activeProject) { viewModel.computeExportItems() },
                                         onExport = { item, uri -> viewModel.exportBinaryTo(item, uri) },
+                                        focusMode = focusMode,
+                                        onToggleFocus = { focusMode = !focusMode },
+                                        exampleGroups = exampleGroups,
+                                        onOpenExamples = viewModel::openExamples,
+                                        onDismissExamples = viewModel::dismissExamples,
+                                        onPickExample = viewModel::openExample,
+                                        onUploadBinary = viewModel::uploadBinaryFile,
+                                        onRebuild = { viewModel.startBuild(ignoreCache = true) },
+                                        onClearBuildCache = viewModel::clearBuildCache,
+                                        outputFolderLabel = outputFolderLabel,
+                                        onSetOutputFolder = viewModel::setOutputFolder,
+                                        onSaveSketchToFolder = viewModel::saveSketchToOutputFolder,
+                                        onExportLibraries = viewModel::exportLibrariesToOutputFolder,
                                         onOpenTab = viewModel::openFileTab,
                                         onCloseTab = viewModel::closeFileTab,
                                         onUpdateCode = viewModel::updateActiveTabContent,
@@ -341,7 +380,7 @@ fun ArdroidApp(
                                         onCreateFileOrFolder = viewModel::createFileOrFolder,
                                         onDeleteFile = viewModel::deleteProjectFile,
                                         onSelectBoard = viewModel::selectProjectBoard,
-                                        onCompile = viewModel::startBuild,
+                                        onCompile = { viewModel.startBuild() },
                                         onStopBuild = viewModel::stopBuild,
                                         onUpload = viewModel::uploadLastBuild,
                                         onToggleFold = viewModel::toggleFoldLine,
