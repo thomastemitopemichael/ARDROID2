@@ -283,7 +283,7 @@ static std::string preprocessAndLex(
 // -----------------------------------------------------------------------------
 
 struct Expr {
-    enum class Kind { Num, Var, StringLit, Call, Unary, Binary, Ternary };
+    enum class Kind { Num, Var, StringLit, Call, Unary, Binary, Ternary, Index };
     Kind kind = Kind::Num;
     long long numVal = 0;
     std::string name;
@@ -293,7 +293,7 @@ struct Expr {
 };
 
 struct Stmt {
-    enum class Kind { Empty, Block, VarDecl, Assign, ExprStmt, If, While, For, Return, DoWhile, Switch, Break, Continue, Case, Default };
+    enum class Kind { Empty, Block, VarDecl, Assign, ExprStmt, If, While, For, Return, DoWhile, Switch, Break, Continue, Case, Default, AssignIndex };
     Kind kind = Kind::Empty;
     int line = 1;
     int col = 1;
@@ -303,12 +303,21 @@ struct Stmt {
     std::vector<Stmt> elseBody;
     std::unique_ptr<Stmt> initStmt;
     std::unique_ptr<Stmt> stepStmt;
+    // Arrays / pointers: `T name[size] = {...}`, `T* name`, and the subscript of `name[index] = value`.
+    bool isChar = false;      // plain `char` scalar (printed as a character)
+    bool isArray = false;     // declared with [...]
+    bool hasSize = false;     // [N] given (otherwise size comes from the initializer)
+    bool isPtr = false;
+    int elemBytes = 2;        // 1 for char/byte/uint8_t/bool, otherwise 2
+    Expr index;               // array size (VarDecl) or subscript (AssignIndex)
+    std::vector<Expr> initList;
 };
 
 struct FuncDecl {
     std::string name;
     int line = 1;
     std::vector<std::string> params;
+    std::vector<int> paramPtr; // 0 = plain value, otherwise element size in bytes of the pointed-to data
     std::vector<Stmt> body;
 };
 
@@ -325,6 +334,7 @@ public:
     Program parseProgram() {
         Program prog;
         while (!atEnd()) {
+            if (peek().kind == TokKind::Semi) { advance(); continue; } // stray ';' (e.g. after a function body or struct)
             // Skip qualifiers like const, unsigned, static, volatile
             while (peek().kind == TokKind::Ident && isQualifierOrModifier(peek().text)) {
                 advance();
@@ -335,8 +345,9 @@ public:
                 synchronizeTopLevel();
                 continue;
             }
-            advance(); // type
-            while (peek().kind == TokKind::Star || peek().kind == TokKind::Amp) advance();
+            std::string typeName = advance().text; // type
+            bool isPtr = false;
+            while (peek().kind == TokKind::Star || peek().kind == TokKind::Amp) { if (peek().kind == TokKind::Star) isPtr = true; advance(); }
             if (peek().kind != TokKind::Ident) {
                 err(peek(), "Expected identifier after type");
                 synchronizeTopLevel();
@@ -351,10 +362,14 @@ public:
                 if (peek().kind != TokKind::RParen) {
                     while (!atEnd()) {
                         while (peek().kind == TokKind::Ident && isQualifierOrModifier(peek().text)) advance();
-                        if (peek().kind == TokKind::Ident && isTypeKeyword(peek().text)) advance();
-                        while (peek().kind == TokKind::Star || peek().kind == TokKind::Amp) advance();
+                        std::string ptype = "int";
+                        if (peek().kind == TokKind::Ident && isTypeKeyword(peek().text)) ptype = advance().text;
+                        bool pptr = false;
+                        while (peek().kind == TokKind::Star || peek().kind == TokKind::Amp) { if (peek().kind == TokKind::Star) pptr = true; advance(); }
                         if (peek().kind == TokKind::Ident) {
                             fn.params.push_back(advance().text);
+                            if (peek().kind == TokKind::LBracket) { advance(); if (peek().kind == TokKind::Number) advance(); expect(TokKind::RBracket, "Expected ']'"); pptr = true; }
+                            fn.paramPtr.push_back(pptr ? elemBytesOf(ptype) : 0);
                         }
                         if (peek().kind == TokKind::Comma) advance();
                         else break;
@@ -369,20 +384,22 @@ public:
                     prog.functions.push_back(std::move(fn));
                 }
             } else {
-                Stmt g;
-                g.kind = Stmt::Kind::VarDecl;
-                g.line = nameTok.line;
-                g.col = nameTok.col;
-                g.varName = nameTok.text;
-                if (peek().kind == TokKind::Eq) {
-                    advance();
-                    g.expr = parseExpr();
-                } else {
-                    g.expr.kind = Expr::Kind::Num;
-                    g.expr.numVal = 0;
+                // One or more declarators: `int a = 1, b[4], *c;`
+                Token cur = nameTok;
+                bool curPtr = isPtr;
+                while (true) {
+                    prog.globals.push_back(parseVarDeclRest(typeName, curPtr, cur));
+                    if (peek().kind == TokKind::Comma) {
+                        advance();
+                        curPtr = false;
+                        while (peek().kind == TokKind::Star) { curPtr = true; advance(); }
+                        if (peek().kind != TokKind::Ident) { err(peek(), "Expected variable name"); break; }
+                        cur = advance();
+                        continue;
+                    }
+                    break;
                 }
                 expect(TokKind::Semi, "Expected ';' after global variable declaration");
-                prog.globals.push_back(std::move(g));
             }
         }
         return prog;
@@ -393,6 +410,43 @@ private:
     std::string file_;
     std::vector<Diagnostic>& diags_;
     size_t pos_ = 0;
+
+    static int elemBytesOf(const std::string& t) {
+        return (t == "char" || t == "byte" || t == "uint8_t" || t == "int8_t" || t == "bool" || t == "boolean") ? 1 : 2;
+    }
+
+    // After the name of a declaration: optional [size], optional initializer ({list}, string or expression).
+    Stmt parseVarDeclRest(const std::string& typeName, bool isPtr, const Token& nm) {
+        Stmt s;
+        s.kind = Stmt::Kind::VarDecl;
+        s.line = nm.line; s.col = nm.col; s.varName = nm.text;
+        s.elemBytes = elemBytesOf(typeName);
+        s.isPtr = isPtr;
+        if (peek().kind == TokKind::LBracket) {
+            advance();
+            s.isArray = true;
+            if (peek().kind != TokKind::RBracket) { s.index = parseExpr(); s.hasSize = true; }
+            expect(TokKind::RBracket, "Expected ']'");
+        }
+        s.isChar = (typeName == "char" && !isPtr && !s.isArray);
+        s.expr.kind = Expr::Kind::Num;
+        s.expr.numVal = 0;
+        if (peek().kind == TokKind::Eq) {
+            advance();
+            if (peek().kind == TokKind::LBrace) {
+                advance();
+                while (!atEnd() && peek().kind != TokKind::RBrace) {
+                    s.initList.push_back(parseExpr());
+                    if (peek().kind == TokKind::Comma) advance(); else break;
+                }
+                expect(TokKind::RBrace, "Expected '}' after initializer list");
+                if (!s.isArray) err(nm, "Initializer list for a non-array variable");
+            } else {
+                s.expr = parseExpr();
+            }
+        }
+        return s;
+    }
 
     const Token& peek(size_t offset = 0) const {
         if (pos_ + offset >= toks_.size()) return toks_.back();
@@ -548,26 +602,70 @@ private:
 
     Stmt parseStmtNoSemiOrWithSemi(bool expectSemi) {
         while (peek().kind == TokKind::Ident && isQualifierOrModifier(peek().text)) advance();
-        if (peek().kind == TokKind::Ident && isTypeKeyword(peek().text)) {
-            advance();
-            Stmt s;
-            s.kind = Stmt::Kind::VarDecl;
-            if (peek().kind != TokKind::Ident) {
-                err(peek(), "Expected variable name");
-                if (expectSemi) expect(TokKind::Semi, "Expected ';'");
-                return s;
-            }
-            Token nm = advance();
-            s.line = nm.line; s.col = nm.col; s.varName = nm.text;
-            if (peek().kind == TokKind::Eq) {
-                advance();
-                s.expr = parseExpr();
-            } else {
-                s.expr.kind = Expr::Kind::Num;
-                s.expr.numVal = 0;
+        // `word` is both an Arduino type and a popular variable name: it only starts a declaration when a name or '*' follows.
+        const bool wordAsVar = peek().kind == TokKind::Ident && peek().text == "word" &&
+                               peek(1).kind != TokKind::Ident && peek(1).text != "*";
+        if (peek().kind == TokKind::Ident && isTypeKeyword(peek().text) && !wordAsVar) {
+            std::string typeName = advance().text;
+            std::vector<Stmt> decls;
+            while (true) {
+                bool isPtr = false;
+                while (peek().kind == TokKind::Star || peek().kind == TokKind::Amp) { if (peek().kind == TokKind::Star) isPtr = true; advance(); }
+                if (peek().kind != TokKind::Ident) {
+                    err(peek(), "Expected variable name");
+                    break;
+                }
+                Token nm = advance();
+                decls.push_back(parseVarDeclRest(typeName, isPtr, nm));
+                if (peek().kind == TokKind::Comma) { advance(); continue; }
+                break;
             }
             if (expectSemi) expect(TokKind::Semi, "Expected ';' after variable declaration");
-            return s;
+            if (decls.size() == 1) return std::move(decls[0]);
+            Stmt blk;
+            blk.kind = Stmt::Kind::Block;
+            blk.body = std::move(decls);
+            return blk;
+        }
+        // name[index] = value;   name[index] += value;   name[index]++;
+        if (peek().kind == TokKind::Ident && peek(1).kind == TokKind::LBracket) {
+            size_t save = pos_;
+            Token nm = advance();
+            advance(); // [
+            Expr idx = parseExpr();
+            if (peek().kind == TokKind::RBracket) {
+                advance();
+                auto compound = [](TokKind k) -> const char* {
+                    switch (k) {
+                        case TokKind::PlusEq: return "+"; case TokKind::MinusEq: return "-"; case TokKind::StarEq: return "*";
+                        case TokKind::SlashEq: return "/"; case TokKind::PercentEq: return "%"; case TokKind::AmpEq: return "&";
+                        case TokKind::PipeEq: return "|"; case TokKind::CaretEq: return "^"; case TokKind::ShlEq: return "<<";
+                        case TokKind::ShrEq: return ">>"; default: return nullptr;
+                    }
+                };
+                Expr elem;
+                elem.kind = Expr::Kind::Index; elem.name = nm.text; elem.children = {idx};
+                bool ok = false;
+                Stmt as;
+                as.kind = Stmt::Kind::AssignIndex;
+                as.line = nm.line; as.col = nm.col; as.varName = nm.text; as.index = idx;
+                if (peek().kind == TokKind::Eq) {
+                    advance(); as.expr = parseExpr(); ok = true;
+                } else if (compound(peek().kind) != nullptr) {
+                    const char* op = compound(advance().kind);
+                    Expr rhs = parseExpr();
+                    as.expr = {Expr::Kind::Binary, 0, "", op, {}, {elem, rhs}}; ok = true;
+                } else if (peek().kind == TokKind::PlusPlus || peek().kind == TokKind::MinusMinus) {
+                    Token op = advance();
+                    Expr one{Expr::Kind::Num, 1, "", "", {}, {}};
+                    as.expr = {Expr::Kind::Binary, 0, "", (op.kind == TokKind::PlusPlus) ? "+" : "-", {}, {elem, one}}; ok = true;
+                }
+                if (ok) {
+                    if (expectSemi) expect(TokKind::Semi, "Expected ';' after assignment");
+                    return as;
+                }
+            }
+            pos_ = save; // not an assignment: parse as an ordinary expression statement
         }
         if (peek().kind == TokKind::Ident && peek(1).kind == TokKind::Eq) {
             Token nm = advance();
@@ -820,6 +918,14 @@ private:
                 expect(TokKind::RParen, "Expected ')' after function arguments");
                 return call;
             }
+            if (peek().kind == TokKind::LBracket) {
+                advance();
+                Expr idx = parseExpr();
+                expect(TokKind::RBracket, "Expected ']'");
+                Expr ix;
+                ix.kind = Expr::Kind::Index; ix.name = name; ix.children = {idx};
+                return ix;
+            }
             return {Expr::Kind::Var, 0, name, "", {}, {}};
         }
         err(peek(), "Expected expression, found '" + peek().text + "'");
@@ -933,6 +1039,8 @@ public:
         }
 
         analyze(prog);
+        sinkVar_ = allocVar("__sink");
+        sinkLeftVar_ = allocVar("__sinkleft");
 
         // Start of .text after vector table
         uint16_t resetStart = static_cast<uint16_t>(words_.size());
@@ -955,6 +1063,10 @@ public:
         emitShiftSubroutine(false);
         printAddr_ = pc();
         emitPrintI16Subroutine();
+        printNumAddr_ = pc();
+        emitPrintNumSubroutine();
+        printStrAddr_ = pc();
+        emitPrintStrSubroutine();
         if (usesMillis_) {
             millisVar_ = allocVar("__millis");
             uint16_t isrAddr = pc();
@@ -972,6 +1084,7 @@ public:
         emit(outw(0x3D, 16)); // OUT SPL, r16
         emit(ldi(16, static_cast<uint8_t>((tgt_.ramEnd >> 8) & 0xFF)));
         emit(outw(0x3E, 16)); // OUT SPH, r16
+        emit(sts(sinkVar_, 1)); emit(sts(static_cast<uint16_t>(sinkVar_ + 1), 1)); // no sink buffer: print to UART
 
         if (usesMillis_) {
             // Timer0 CTC at 1 kHz -> TIMER0_COMPA ISR increments the millisecond counter
@@ -988,12 +1101,7 @@ public:
         }
 
         // Initialize globals into SRAM starting at ramStart
-        for (const auto& g : prog.globals) {
-            uint16_t addr = allocVar(g.varName);
-            emitExpr(g.expr); // value in r25:r24
-            emit(sts(addr, 24));
-            emit(sts(static_cast<uint16_t>(addr + 1), 25));
-        }
+        for (const auto& g : prog.globals) emitDeclaration(g, true);
         if (usesMillis_) emit(0x9478); // SEI
 
         const FuncDecl* setupFn = findFunc(prog, "setup");
@@ -1089,6 +1197,12 @@ private:
     uint16_t delayMsAddr_ = 0, txAddr_ = 0, mulAddr_ = 0, divAddr_ = 0, shlAddr_ = 0, shrAddr_ = 0, printAddr_ = 0;
     uint16_t millisVar_ = 0;
     bool usesMillis_ = false;
+    // printf support: while sinkVar_ != 0 every printed byte is appended to that buffer instead of going to the UART.
+    uint16_t sinkVar_ = 0, sinkLeftVar_ = 0, printNumAddr_ = 0, printStrAddr_ = 0;
+    struct ArrInfo { uint16_t addr = 0; int eb = 1; int bytes = 0; };
+    std::map<std::string, ArrInfo> arrays_;     // key = (function::)name
+    std::set<std::string> charVars_;
+    std::map<std::string, int> ptrElem_;        // pointer variables -> element size
 
     // Absolute JMP/CALL (2 words) so control flow works across the whole flash, not just +-2K words.
     size_t emitJmp() { emit(0x940C); return emitPlaceholder(); }
@@ -1323,13 +1437,131 @@ private:
         emit(0x9508);          // RET
     }
 
+    static uint16_t ldZ(int rd, bool postInc) { return static_cast<uint16_t>((postInc ? 0x9001 : 0x8000) | ((rd & 0x1F) << 4)); }
+    static uint16_t stZ(int rr, bool postInc) { return static_cast<uint16_t>((postInc ? 0x9201 : 0x8200) | ((rr & 0x1F) << 4)); }
+
     void emitSerialTxSubroutine() {
-        // r24 = byte to transmit
+        // r24 = byte to output. If a printf buffer is active (sinkVar_ != 0) the byte is appended to it
+        // (silently dropped when full), otherwise it is sent over the UART. Clobbers r16, r30, r31.
+        emit(lds(30, sinkVar_)); emit(lds(31, static_cast<uint16_t>(sinkVar_ + 1)));
+        emit(movr(16, 30)); emit(orw(16, 31));
+        size_t bUart = emitPlaceholder();
+        emit(lds(16, sinkLeftVar_));
+        emit(andw(16, 16));
+        size_t bFull = emitPlaceholder();
+        emit(decr(16)); emit(sts(sinkLeftVar_, 16));
+        emit(stZ(24, true));
+        emit(sts(sinkVar_, 30)); emit(sts(static_cast<uint16_t>(sinkVar_ + 1), 31));
+        uint16_t done = pc();
+        emit(0x9508);
+        uint16_t uart = pc();
         uint16_t waitLoop = pc();
         emit(lds(16, 0x00C0)); // UCSR0A
         emit(sbrs(16, 5));     // UDRE0 (bit 5)
         emit(rjmp(static_cast<int>(waitLoop) - static_cast<int>(pc() + 1)));
         emit(sts(0x00C6, 24)); // UDR0
+        emit(0x9508);
+        words_[bUart] = breq(static_cast<int>(uart) - static_cast<int>(bUart + 1));
+        words_[bFull] = breq(static_cast<int>(done) - static_cast<int>(bFull + 1));
+    }
+
+    // Prints the NUL-terminated string at the address in r25:r24.
+    void emitPrintStrSubroutine() {
+        emit(movr(30, 24)); emit(movr(31, 25));
+        uint16_t loop = pc();
+        emit(ldZ(24, true));
+        emit(andw(24, 24));
+        size_t bDone = emitPlaceholder();
+        emit(push(30)); emit(push(31));
+        emitCallTo(txAddr_);
+        emit(pop(31)); emit(pop(30));
+        emit(rjmp(static_cast<int>(loop) - static_cast<int>(pc() + 1)));
+        uint16_t done = pc();
+        emit(0x9508);
+        words_[bDone] = breq(static_cast<int>(done) - static_cast<int>(bDone + 1));
+    }
+
+    // Prints r25:r24 in base r22 (2..16). r21 flags: bit0 = signed, bit1 = upper-case hex, bit2 = zero padding. r20 = minimum width.
+    void emitPrintNumSubroutine() {
+        emit(movr(26, 22)); emit(movr(27, 20));   // r26 = base, r27 = width
+        emit(eorw(28, 28));                       // r28 = 1 if a '-' must be printed
+        emit(sbrs(21, 0));
+        size_t jUns1 = emitJmp();                 // not signed -> unsigned path
+        emit(sbrs(25, 7));
+        size_t jUns2 = emitJmp();                 // not negative -> unsigned path
+        emit(ldi(28, 1));
+        emit(0x9590); emit(0x9580); emit(0x9601); // negate r25:r24
+        uint16_t unsPath = pc();
+        patchJmp(jUns1, unsPath); patchJmp(jUns2, unsPath);
+        emit(ldi(20, 0));                         // r20 = number of digits
+        uint16_t digits = pc();
+        emit(movr(22, 24)); emit(movr(23, 25));
+        emit(movr(24, 26)); emit(ldi(25, 0));
+        emitCallTo(divAddr_);                     // q = r23:r22, rem = r19:r18
+        emit(movr(16, 18));
+        emit(cpi(16, 10));
+        size_t bDec = emitPlaceholder();          // brlo -> decimal digit
+        emit(ldi(17, 10)); emit(subw(16, 17));
+        emit(ldi(17, 'a'));
+        emit(sbrs(21, 1));
+        emit(rjmp(1));
+        emit(ldi(17, 'A'));
+        emit(addw(16, 17));
+        size_t jPush = emitPlaceholder();         // rjmp push
+        uint16_t decimal = pc();
+        emit(ldi(17, '0')); emit(addw(16, 17));
+        uint16_t pushDigit = pc();
+        emit(push(16)); emit(incr(20));
+        emit(movr(24, 22)); emit(movr(25, 23));
+        emit(movr(16, 24)); emit(orw(16, 25));
+        emit(brne(static_cast<int>(digits) - static_cast<int>(pc() + 1)));
+        words_[bDec] = brcs(static_cast<int>(decimal) - static_cast<int>(bDec + 1));
+        words_[jPush] = rjmp(static_cast<int>(pushDigit) - static_cast<int>(jPush + 1));
+        // pads = width - digits - sign (never negative)
+        emit(movr(16, 27)); emit(subw(16, 20)); emit(subw(16, 28));
+        emit(movr(29, 16));
+        emit(sbrs(29, 7));
+        emit(rjmp(1));
+        emit(ldi(29, 0));
+        emit(sbrs(21, 2));
+        size_t jSpaces = emitPlaceholder();       // rjmp spaces (no zero padding)
+        // zero padding: sign, zeros, digits
+        emit(andw(28, 28));
+        size_t bNoSign = emitPlaceholder();
+        emit(ldi(24, '-')); emitCallTo(txAddr_);
+        uint16_t zpLoop = pc();
+        words_[bNoSign] = breq(static_cast<int>(zpLoop) - static_cast<int>(bNoSign + 1));
+        emit(andw(29, 29));
+        size_t bZDone = emitPlaceholder();
+        emit(ldi(24, '0')); emitCallTo(txAddr_);
+        emit(decr(29));
+        emit(rjmp(static_cast<int>(zpLoop) - static_cast<int>(pc() + 1)));
+        size_t jOut1 = emitPlaceholder();
+        words_[bZDone] = breq(static_cast<int>(pc()) - static_cast<int>(bZDone + 1));
+        // (zero padding falls through to the digit output via jump below)
+        size_t jOut2 = emitPlaceholder();
+        // space padding: spaces, sign, digits
+        uint16_t spaces = pc();
+        words_[jSpaces] = rjmp(static_cast<int>(spaces) - static_cast<int>(jSpaces + 1));
+        uint16_t spLoop = pc();
+        emit(andw(29, 29));
+        size_t bSpDone = emitPlaceholder();
+        emit(ldi(24, ' ')); emitCallTo(txAddr_);
+        emit(decr(29));
+        emit(rjmp(static_cast<int>(spLoop) - static_cast<int>(pc() + 1)));
+        words_[bSpDone] = breq(static_cast<int>(pc()) - static_cast<int>(bSpDone + 1));
+        emit(andw(28, 28));
+        size_t bNoSign2 = emitPlaceholder();
+        emit(ldi(24, '-')); emitCallTo(txAddr_);
+        words_[bNoSign2] = breq(static_cast<int>(pc()) - static_cast<int>(bNoSign2 + 1));
+        uint16_t out = pc();
+        words_[jOut1] = rjmp(static_cast<int>(out) - static_cast<int>(jOut1 + 1));
+        words_[jOut2] = rjmp(static_cast<int>(out) - static_cast<int>(jOut2 + 1));
+        uint16_t outLoop = pc();
+        emit(pop(24));
+        emitCallTo(txAddr_);
+        emit(decr(20));
+        emit(brne(static_cast<int>(outLoop) - static_cast<int>(pc() + 1)));
         emit(0x9508);
     }
 
@@ -1360,6 +1592,8 @@ private:
                          const std::function<void(const Expr&)>& efn) {
         sfn(s);
         walkExpr(s.expr, efn);
+        walkExpr(s.index, efn);
+        for (const auto& ie : s.initList) walkExpr(ie, efn);
         for (const auto& c : s.body) walkStmt(c, sfn, efn);
         for (const auto& c : s.elseBody) walkStmt(c, sfn, efn);
         if (s.initStmt) walkStmt(*s.initStmt, sfn, efn);
@@ -1376,13 +1610,16 @@ private:
         };
         for (const auto& f : prog.functions) {
             funcDecls_[f.name] = &f;
-            for (const auto& prm : f.params) allocVar(f.name + "::" + prm);
+            for (size_t pi = 0; pi < f.params.size(); ++pi) {
+                allocVar(f.name + "::" + f.params[pi]);
+                if (pi < f.paramPtr.size() && f.paramPtr[pi] > 0) ptrElem_[f.name + "::" + f.params[pi]] = f.paramPtr[pi];
+            }
             for (const auto& st : f.body) walkStmt(st, noteStmt, noteExpr);
         }
         for (const auto& g : prog.globals) walkExpr(g.expr, noteExpr);
         for (const auto& g : prog.globals) {
             long long v = 0;
-            if (!assigned.count(g.varName) && constValue(g.expr, v)) constVars_[g.varName] = v;
+            if (!g.isArray && !g.isPtr && !assigned.count(g.varName) && constValue(g.expr, v)) constVars_[g.varName] = v;
         }
     }
 
@@ -1439,6 +1676,141 @@ private:
         return allocVar(curFn_.empty() ? name : curFn_ + "::" + name);
     }
 
+    std::string scopedName(const std::string& name) const { return curFn_.empty() ? name : curFn_ + "::" + name; }
+
+    const ArrInfo* findArray(const std::string& name) const {
+        if (!curFn_.empty()) {
+            auto it = arrays_.find(curFn_ + "::" + name);
+            if (it != arrays_.end()) return &it->second;
+        }
+        auto it = arrays_.find(name);
+        return it != arrays_.end() ? &it->second : nullptr;
+    }
+    int ptrElemOf(const std::string& name) const {
+        if (!curFn_.empty()) {
+            auto it = ptrElem_.find(curFn_ + "::" + name);
+            if (it != ptrElem_.end()) return it->second;
+        }
+        auto it = ptrElem_.find(name);
+        return it != ptrElem_.end() ? it->second : 0;
+    }
+    // true when `name` holds text: a char array or a char pointer
+    bool isTextVar(const std::string& name) const {
+        if (const ArrInfo* a = findArray(name)) return a->eb == 1;
+        return ptrElemOf(name) == 1;
+    }
+
+    void emitStoreConstRam(uint16_t addr, uint8_t value) {
+        emit(ldi(24, value));
+        emit(sts(addr, 24));
+    }
+
+    void emitZeroRam(uint16_t addr, int n) {
+        while (n > 0) {
+            int c = std::min(n, 255);
+            emit(ldi(30, static_cast<uint8_t>(addr & 0xFF))); emit(ldi(31, static_cast<uint8_t>(addr >> 8)));
+            emit(ldi(24, static_cast<uint8_t>(c)));
+            uint16_t loop = pc();
+            emit(stZ(1, true));
+            emit(decr(24));
+            emit(brne(static_cast<int>(loop) - static_cast<int>(pc() + 1)));
+            addr = static_cast<uint16_t>(addr + c);
+            n -= c;
+        }
+    }
+
+    // Declares a scalar, array or pointer (global when `isGlobal`, otherwise local to the current function).
+    void emitDeclaration(const Stmt& s, bool isGlobal) {
+        const std::string key = isGlobal ? s.varName : scopedName(s.varName);
+        const int eb = s.elemBytes;
+        if (s.isArray) {
+            long long n = 0;
+            const bool isStr = s.initList.empty() && s.expr.kind == Expr::Kind::StringLit && eb == 1;
+            if (s.hasSize) {
+                if (!constValue(s.index, n) || n <= 0) {
+                    diags_.push_back({file_, s.line, s.col, "error", "Size of array '" + s.varName + "' must be a positive compile-time constant"});
+                    return;
+                }
+            } else {
+                n = isStr ? static_cast<long long>(s.expr.name.size()) + 1 : static_cast<long long>(s.initList.size());
+                if (n <= 0) {
+                    diags_.push_back({file_, s.line, s.col, "error", "Array '" + s.varName + "' needs a size or an initializer"});
+                    return;
+                }
+            }
+            if (n * eb > 1024) {
+                diags_.push_back({file_, s.line, s.col, "error", "Array '" + s.varName + "' is too large for the built-in AVR compiler (max 1024 bytes)"});
+                return;
+            }
+            ArrInfo info;
+            info.addr = nextRamOffset_; info.eb = eb; info.bytes = static_cast<int>(n * eb);
+            nextRamOffset_ = static_cast<uint16_t>(nextRamOffset_ + n * eb);
+            arrays_[key] = info;
+            const bool hasInit = isStr || !s.initList.empty();
+            if (isGlobal || hasInit) emitZeroRam(info.addr, static_cast<int>(n * eb));
+            if (isStr) {
+                for (size_t i = 0; i < s.expr.name.size() && static_cast<long long>(i) < n; ++i)
+                    emitStoreConstRam(static_cast<uint16_t>(info.addr + i), static_cast<uint8_t>(s.expr.name[i]));
+            }
+            for (size_t i = 0; i < s.initList.size() && static_cast<long long>(i) < n; ++i) {
+                emitExpr(s.initList[i]);
+                emit(sts(static_cast<uint16_t>(info.addr + i * eb), 24));
+                if (eb == 2) emit(sts(static_cast<uint16_t>(info.addr + i * eb + 1), 25));
+            }
+            return;
+        }
+        uint16_t addr = isGlobal ? allocVar(s.varName) : declareLocal(s.varName);
+        if (s.isChar) charVars_.insert(key);
+        if (s.isPtr) {
+            ptrElem_[key] = eb;
+            if (s.expr.kind == Expr::Kind::StringLit) {
+                // const char* p = "text";  -> the text is copied to RAM and p points at the copy
+                ArrInfo info;
+                info.addr = nextRamOffset_; info.eb = 1;
+                nextRamOffset_ = static_cast<uint16_t>(nextRamOffset_ + s.expr.name.size() + 1);
+                arrays_[key + "$text"] = info;
+                for (size_t i = 0; i < s.expr.name.size(); ++i)
+                    emitStoreConstRam(static_cast<uint16_t>(info.addr + i), static_cast<uint8_t>(s.expr.name[i]));
+                emit(sts(static_cast<uint16_t>(info.addr + s.expr.name.size()), 1));
+                emitLoadConst16(24, 25, info.addr);
+                emit(sts(addr, 24));
+                emit(sts(static_cast<uint16_t>(addr + 1), 25));
+                return;
+            }
+        }
+        emitExpr(s.expr);
+        emit(sts(addr, 24));
+        emit(sts(static_cast<uint16_t>(addr + 1), 25));
+    }
+
+    // Leaves the address of name[index] in Z (r31:r30); returns the element size.
+    int emitIndexAddress(const std::string& name, const Expr& idx) {
+        const ArrInfo* arr = findArray(name);
+        int eb = 1;
+        uint16_t varAddr = 0;
+        bool viaPointer = false;
+        if (arr) {
+            eb = arr->eb;
+        } else if (findVar(name, varAddr)) {
+            eb = ptrElemOf(name);
+            if (eb == 0) eb = 1;
+            viaPointer = true;
+        } else {
+            diags_.push_back({file_, 1, 1, "error", "'" + name + "' was not declared in this scope"});
+            return 1;
+        }
+        emitExpr(idx);
+        if (eb == 2) { emit(0x0F88); emit(0x1F99); } // r25:r24 *= 2
+        if (viaPointer) {
+            emit(lds(20, varAddr)); emit(lds(21, static_cast<uint16_t>(varAddr + 1)));
+        } else {
+            emit(ldi(20, static_cast<uint8_t>(arr->addr & 0xFF))); emit(ldi(21, static_cast<uint8_t>(arr->addr >> 8)));
+        }
+        emit(addw(24, 20)); emit(adcw(25, 21));
+        emit(movr(30, 24)); emit(movr(31, 25));
+        return eb;
+    }
+
     // ---------------------------------------------------------------------
     // Expressions: result is a 16-bit value in r25:r24
     // ---------------------------------------------------------------------
@@ -1461,6 +1833,14 @@ private:
             case Expr::Kind::Var: {
                 if (e.name == "LED_BUILTIN") {
                     emitLoadConst16(24, 25, 13);
+                    break;
+                }
+                if (e.name == "HEX") { emitLoadConst16(24, 25, 16); break; }
+                if (e.name == "DEC") { emitLoadConst16(24, 25, 10); break; }
+                if (e.name == "OCT") { emitLoadConst16(24, 25, 8); break; }
+                if (e.name == "BIN") { emitLoadConst16(24, 25, 2); break; }
+                if (const ArrInfo* arr = findArray(e.name)) { // an array used as a value is its address
+                    emitLoadConst16(24, 25, arr->addr);
                     break;
                 }
                 uint16_t addr = 0;
@@ -1504,6 +1884,12 @@ private:
                 patchJmp(jz, pc());
                 emitExpr(e.children[2]);
                 patchJmp(jEnd, pc());
+                break;
+            }
+            case Expr::Kind::Index: {
+                int eb = emitIndexAddress(e.name, e.children[0]);
+                if (eb == 2) { emit(ldZ(24, true)); emit(ldZ(25, false)); }
+                else { emit(ldZ(24, false)); emit(eorw(25, 25)); }
                 break;
             }
             case Expr::Kind::Binary: {
@@ -1579,7 +1965,93 @@ private:
     // ---------------------------------------------------------------------
     // Serial printing helpers
     // ---------------------------------------------------------------------
+    // Resolves HEX/DEC/OCT/BIN or a numeric literal to a base; 0 when it is not a compile-time base.
+    int baseOf(const Expr& b) const {
+        if (b.kind == Expr::Kind::Num) return (b.numVal >= 2 && b.numVal <= 16) ? static_cast<int>(b.numVal) : 0;
+        if (b.kind == Expr::Kind::Var) {
+            if (b.name == "HEX") return 16;
+            if (b.name == "DEC") return 10;
+            if (b.name == "OCT") return 8;
+            if (b.name == "BIN") return 2;
+        }
+        return 0;
+    }
+
+    bool isCharVar(const std::string& n) const {
+        return (!curFn_.empty() && charVars_.count(curFn_ + "::" + n)) || charVars_.count(n);
+    }
+
+    bool isTextExpr(const Expr& a) const {
+        if (a.kind == Expr::Kind::StringLit) return true;
+        if (a.kind == Expr::Kind::Call && (a.name == "F" || a.name == "PSTR") && a.args.size() == 1) return true;
+        if (a.kind == Expr::Kind::Var) return isTextVar(a.name);
+        return false;
+    }
+
+    void emitPrintText(const Expr& a) {
+        if (a.kind == Expr::Kind::Call && a.args.size() == 1) { emitPrintText(a.args[0]); return; }
+        if (a.kind == Expr::Kind::StringLit) { emitPrintArg(a, true); return; }
+        emitExpr(a);
+        emitCallTo(printStrAddr_);
+    }
+
+    void emitPrintNumber(const Expr& v, int base, bool isSigned, bool upper, bool zeroPad, int width) {
+        emitExpr(v);
+        emit(ldi(22, static_cast<uint8_t>(base)));
+        emit(ldi(21, static_cast<uint8_t>((isSigned ? 1 : 0) | (upper ? 2 : 0) | (zeroPad ? 4 : 0))));
+        emit(ldi(20, static_cast<uint8_t>(width)));
+        emitCallTo(printNumAddr_);
+    }
+
+    // printf-style formatting to whatever the current sink is (UART unless a buffer is active).
+    void emitFormat(const std::string& fmt, const std::vector<Expr>& args, size_t first) {
+        size_t ai = first;
+        for (size_t i = 0; i < fmt.size(); ++i) {
+            unsigned char ch = static_cast<unsigned char>(fmt[i]);
+            if (ch != '%') { emit(ldi(24, ch)); emitCallTo(txAddr_); continue; }
+            ++i;
+            bool zero = false; int width = 0;
+            while (i < fmt.size() && (fmt[i] == '0' || fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ')) { if (fmt[i] == '0') zero = true; ++i; }
+            while (i < fmt.size() && isdigit(static_cast<unsigned char>(fmt[i]))) { width = width * 10 + (fmt[i] - '0'); ++i; }
+            while (i < fmt.size() && (fmt[i] == 'l' || fmt[i] == 'h' || fmt[i] == 'z')) ++i;
+            if (i >= fmt.size()) break;
+            char spec = fmt[i];
+            if (spec == '%') { emit(ldi(24, '%')); emitCallTo(txAddr_); continue; }
+            if (ai >= args.size()) {
+                diags_.push_back({file_, 1, 1, "error", std::string("Too few arguments for format '%") + spec + "'"});
+                return;
+            }
+            const Expr& a = args[ai++];
+            switch (spec) {
+                case 'd': case 'i': emitPrintNumber(a, 10, true, false, zero, width); break;
+                case 'u': emitPrintNumber(a, 10, false, false, zero, width); break;
+                case 'x': emitPrintNumber(a, 16, false, false, zero, width); break;
+                case 'X': emitPrintNumber(a, 16, false, true, zero, width); break;
+                case 'o': emitPrintNumber(a, 8, false, false, zero, width); break;
+                case 'b': emitPrintNumber(a, 2, false, false, zero, width); break;
+                case 'c': emitExpr(a); emitCallTo(txAddr_); break;
+                case 's': emitPrintText(a); break;
+                default:
+                    diags_.push_back({file_, 1, 1, "error", std::string("printf format '%") + spec + "' is not supported by the built-in AVR compiler (no floating point; use %d %u %x %c %s)"});
+                    return;
+            }
+        }
+    }
+
     void emitPrintArg(const Expr& a, bool raw) {
+        if (a.kind == Expr::Kind::Call && (a.name == "F" || a.name == "PSTR") && a.args.size() == 1) {
+            emitPrintArg(a.args[0], raw);
+            return;
+        }
+        if (!raw && a.kind == Expr::Kind::Var && isTextVar(a.name)) {
+            emitPrintText(a);
+            return;
+        }
+        if (!raw && a.kind == Expr::Kind::Var && isCharVar(a.name)) {
+            emitExpr(a);
+            emitCallTo(txAddr_);
+            return;
+        }
         if (a.kind == Expr::Kind::StringLit) {
             for (unsigned char ch : a.name) {
                 emit(ldi(24, ch));
@@ -1719,8 +2191,18 @@ private:
         if (e.name == "Serial.print" || e.name == "Serial.println" || e.name == "Serial.write") {
             bool raw = (e.name == "Serial.write");
             bool ln = (e.name == "Serial.println");
+            if (e.args.size() == 2 && !raw) {
+                int base = baseOf(e.args[1]);
+                if (base == 0) {
+                    diags_.push_back({file_, 1, 1, "error", e.name + "(value, base) needs HEX, DEC, OCT, BIN or a constant base"});
+                    return;
+                }
+                emitPrintNumber(e.args[0], base, base == 10, true, false, 0);
+                if (ln) emitCrlf();
+                return;
+            }
             if (e.args.size() > 1) {
-                diags_.push_back({file_, 1, 1, "error", e.name + "(value, format) is not supported by the built-in AVR compiler"});
+                diags_.push_back({file_, 1, 1, "error", e.name + " with these arguments is not supported by the built-in AVR compiler"});
                 return;
             }
             if (e.args.empty()) {
@@ -1729,6 +2211,67 @@ private:
             }
             emitPrintArg(e.args[0], raw);
             if (ln) emitCrlf();
+            return;
+        }
+
+        if (e.name == "sizeof" && e.args.size() == 1) {
+            int v = 2;
+            if (e.args[0].kind == Expr::Kind::Var) {
+                const std::string& n = e.args[0].name;
+                if (const ArrInfo* a = findArray(n)) v = a->bytes;
+                else if (n == "char" || n == "byte" || n == "uint8_t" || n == "int8_t" || n == "bool") v = 1;
+                else if (n == "long" || n == "uint32_t" || n == "int32_t" || n == "float") v = 4;
+            }
+            emitLoadConst16(24, 25, static_cast<uint16_t>(v));
+            return;
+        }
+        if ((e.name == "F" || e.name == "PSTR") && e.args.size() == 1) {
+            emitExpr(e.args[0]);
+            return;
+        }
+        if (e.name == "strlen" && e.args.size() == 1) {
+            emitExpr(e.args[0]);
+            emit(movr(30, 24)); emit(movr(31, 25));
+            emit(ldi(24, 0)); emit(ldi(25, 0));
+            uint16_t loop = pc();
+            emit(ldZ(16, true));
+            emit(andw(16, 16));
+            size_t bDone = emitPlaceholder();
+            emit(0x9601); // adiw r24,1
+            emit(rjmp(static_cast<int>(loop) - static_cast<int>(pc() + 1)));
+            words_[bDone] = breq(static_cast<int>(pc()) - static_cast<int>(bDone + 1));
+            return;
+        }
+        if ((e.name == "printf" || e.name == "Serial.printf") && !e.args.empty()) {
+            if (e.args[0].kind != Expr::Kind::StringLit) {
+                diags_.push_back({file_, 1, 1, "error", e.name + " needs a string literal format"});
+                return;
+            }
+            emitFormat(e.args[0].name, e.args, 1);
+            return;
+        }
+        if ((e.name == "snprintf" && e.args.size() >= 3) || (e.name == "sprintf" && e.args.size() >= 2)) {
+            const bool sized = e.name == "snprintf";
+            const Expr& fmtE = e.args[sized ? 2 : 1];
+            if (fmtE.kind != Expr::Kind::StringLit) {
+                diags_.push_back({file_, 1, 1, "error", e.name + " needs a string literal format"});
+                return;
+            }
+            if (sized) {
+                emitExpr(e.args[1]);
+                emit(andw(25, 25)); emit(breq(1)); emit(ldi(24, 255)); // clamp large sizes to 255
+                emit(andw(24, 24)); emit(breq(1)); emit(decr(24));      // room for the terminating NUL
+                emit(sts(sinkLeftVar_, 24));
+            } else {
+                emitStoreConstRam(sinkLeftVar_, 255);
+            }
+            emitExpr(e.args[0]);
+            emit(sts(sinkVar_, 24)); emit(sts(static_cast<uint16_t>(sinkVar_ + 1), 25));
+            emitFormat(fmtE.name, e.args, sized ? 3 : 2);
+            emit(lds(30, sinkVar_)); emit(lds(31, static_cast<uint16_t>(sinkVar_ + 1)));
+            emit(stZ(1, false));                                         // NUL terminator
+            emit(sts(sinkVar_, 1)); emit(sts(static_cast<uint16_t>(sinkVar_ + 1), 1));
+            emitLoadConst16(24, 25, 0);
             return;
         }
 
@@ -1779,11 +2322,16 @@ private:
         switch (s.kind) {
             case Stmt::Kind::Empty: break;
             case Stmt::Kind::Block: emitBody(s.body); break;
-            case Stmt::Kind::VarDecl: {
-                uint16_t addr = declareLocal(s.varName);
+            case Stmt::Kind::VarDecl:
+                emitDeclaration(s, false);
+                break;
+            case Stmt::Kind::AssignIndex: {
                 emitExpr(s.expr);
-                emit(sts(addr, 24));
-                emit(sts(static_cast<uint16_t>(addr + 1), 25));
+                emit(push(24)); emit(push(25));
+                int eb = emitIndexAddress(s.varName, s.index);
+                emit(pop(23)); emit(pop(22));
+                if (eb == 2) { emit(stZ(22, true)); emit(stZ(23, false)); }
+                else emit(stZ(22, false));
                 break;
             }
             case Stmt::Kind::Assign: {
