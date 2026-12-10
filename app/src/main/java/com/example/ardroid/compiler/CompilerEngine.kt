@@ -855,11 +855,32 @@ class CompilerEngine(
         val flashSize = boardsKv["$boardKey.build.flash_size"] ?: "${(board.flashKb / 1024).coerceAtLeast(4)}MB"
         val boardBootMode = boardsKv["$boardKey.build.boot"] ?: "qio"
         val boardBootFreq = boardsKv["$boardKey.build.boot_freq"] ?: flashFreq
-        // Same split the Arduino IDE / esptool use: the bootloader ELF is the build selected by the Flash Mode menu
-        // (bootloader_qio_80m.elf => the bootloader and app run QIO once started), but the *image header* of the
-        // bootloader is written with build.flash_mode (DIO for the QIO menu entry) and build.flash_freq. The ROM
-        // reads the 2nd-stage bootloader using that header; a QIO header needs the flash's Quad-Enable bit to be
-        // set already and gives "load:0x...,len:-1599994334" + endless RTCWDT resets on many flash chips.
+        // BOOTLOADER-HEADER-DIO  (fix for: ESP32 uploads fine but never boots)
+        //
+        // SYMPTOM  Serial monitor right after upload showed
+        //            "mode:QIO, clock div:1" / "load:0x3fff0030,len:4980" / "load:0xb2081c26,len:-1599994334"
+        //          followed by endless "rst:0x10 (RTCWDT_RTC_RESET)" loops. The build log also showed
+        //          "flash=dio/80m/4MB" while Board options said QIO, which looked like the option was ignored.
+        //
+        // CAUSE    Two different things are called "flash mode":
+        //            1) the bootloader ELF that is linked in  -> bootloader_<boot>_<boot_freq>.elf (qio for the QIO menu entry)
+        //            2) the flash mode written in the IMAGE HEADER of bootloader.bin / app.bin -> build.flash_mode
+        //          boards.txt deliberately sets  <board>.menu.FlashMode.qio.build.flash_mode=dio  and  ...build.boot=qio.
+        //          So "flash=dio" in the log is CORRECT; QIO is selected through the bootloader ELF.
+        //          The ROM reads the 2nd-stage bootloader using the mode in that bootloader's header. The old code
+        //          wrote the bootloader header from bootMode (= "qio"), so the ROM used QIO before the bootloader had
+        //          a chance to enable Quad mode. Flash chips whose Quad-Enable bit is not already set return garbage in
+        //          QIO, hence the corrupt segment length and the reset loop. (Our uploader writes the files as-is; the
+        //          Arduino IDE never hits this because esptool patches the header to build.flash_mode at write time.)
+        //
+        // FIX      Keep the bootloader ELF from bootMode/bootFreq (QIO build, the bootloader/app still run QIO), but
+        //          write the bootloader image HEADER with flashModeCode / flashFreqCode (DIO + flash_freq for the QIO
+        //          entry), same as esptool/Arduino. Expected serial output afterwards: "mode:DIO, clock div:1".
+        //          The old "safeBoot" override (force DIO@40MHz when no options were saved) was only a workaround
+        //          for this and has been removed.
+        //
+        // DO NOT write the bootloader header from bootMode/bootFreq again. CI (build-apk.yml guard step) and
+        // BootloaderHeaderRegressionTest fail if the espFlash*Code helpers are fed bootMode/bootFreq again.
         val bootMode = boardBootMode
         val bootFreq = boardBootFreq
         val psramType = boardsKv["$boardKey.build.psram_type"] ?: "qspi"
