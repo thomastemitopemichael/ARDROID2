@@ -855,13 +855,13 @@ class CompilerEngine(
         val flashSize = boardsKv["$boardKey.build.flash_size"] ?: "${(board.flashKb / 1024).coerceAtLeast(4)}MB"
         val boardBootMode = boardsKv["$boardKey.build.boot"] ?: "qio"
         val boardBootFreq = boardsKv["$boardKey.build.boot_freq"] ?: flashFreq
-        // The ROM reads the bootloader with the flash mode/clock written in ITS header. QIO @ 80 MHz is not reliable
-        // on every board (symptom: "load:0x...,len:-1599994334" + endless RTCWDT resets right after upload).
-        // Until the user chooses flash options, build the classic-ESP32 bootloader as DIO @ 40 MHz, which boots everywhere.
-        val safeBoot = savedBoardOptions.isEmpty() && mcu == "esp32"
-        val bootMode = if (safeBoot) "dio" else boardBootMode
-        val bootFreq = if (safeBoot) "40m" else boardBootFreq
-        if (safeBoot) emit("[BOOT] Using conservative DIO/40MHz bootloader (change Flash Mode/Frequency in Board options to override)")
+        // Same split the Arduino IDE / esptool use: the bootloader ELF is the build selected by the Flash Mode menu
+        // (bootloader_qio_80m.elf => the bootloader and app run QIO once started), but the *image header* of the
+        // bootloader is written with build.flash_mode (DIO for the QIO menu entry) and build.flash_freq. The ROM
+        // reads the 2nd-stage bootloader using that header; a QIO header needs the flash's Quad-Enable bit to be
+        // set already and gives "load:0x...,len:-1599994334" + endless RTCWDT resets on many flash chips.
+        val bootMode = boardBootMode
+        val bootFreq = boardBootFreq
         val psramType = boardsKv["$boardKey.build.psram_type"] ?: "qspi"
         val requestedMemoryType = "${boardBootMode}_${psramType}"
         val memoryType = if (File(sdkDir, requestedMemoryType).isDirectory) {
@@ -876,7 +876,7 @@ class CompilerEngine(
         val cdcOnBoot = boardsKv["$boardKey.build.cdc_on_boot"] ?: "0"
         val mscOnBoot = boardsKv["$boardKey.build.msc_on_boot"] ?: "0"
         val dfuOnBoot = boardsKv["$boardKey.build.dfu_on_boot"] ?: "0"
-        emit("[ESP32] Config: mcu=$mcu memType=$memoryType flash=$flashMode/$flashFreq/$flashSize partitions=$partitionsName")
+        emit("[ESP32] Config: mcu=$mcu memType=$memoryType image-header=$flashMode/$flashFreq/$flashSize bootloader=${bootMode}_${bootFreq} partitions=$partitionsName")
 
         // Prebuild artifacts: sdkconfig, link_libs.txt, build.opt, file_opts, partitions.bin, bootloader.bin, boot_app0.bin
         val buildOpt = File(buildOutDir, "build.opt").apply { writeText("") }
@@ -938,9 +938,10 @@ class CompilerEngine(
                     elfPath = bootElf.absolutePath,
                     outBinPath = outBootBin.absolutePath,
                     chipId = chipId,
-                    flashMode = espFlashModeCode(bootMode),
+                    // Header written like esptool does at upload time (DIO for the QIO menu entry), NOT the ELF's QIO.
+                    flashMode = flashModeCode,
                     flashSizeCode = flashSizeCode,
-                    flashFreqCode = espFlashFreqCode(bootFreq),
+                    flashFreqCode = flashFreqCode,
                     elfSha256Offset = -1,
                 )
                 if (bootRes.valid) {
@@ -1183,7 +1184,6 @@ class CompilerEngine(
                     return false
                 }
             }
-         }
             if (coreArchive.isFile && coreArchive.length() > 0) {
                 runCatching {
                     val dest = File(File(coreCacheRoot, coreKey).apply { mkdirs() }, "core.a")
