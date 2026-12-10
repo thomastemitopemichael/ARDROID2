@@ -527,9 +527,17 @@ EspImageBuildResult buildEspImageFromElf(
         while ((seg.data.size() % 4) != 0) {
             seg.data.push_back(0);
         }
-        if (elfSha256Offset >= 0 && seg.isDrom && seg.data.size() >= static_cast<size_t>(elfSha256Offset) + 32) {
+        // elfSha256Offset follows esptool's --elf-sha256-offset: an offset from the start of the
+        // .bin FILE (0xb0 = 24-byte image header + 8-byte segment header + 144 into esp_app_desc_t).
+        // The DROM segment holding the descriptor is written first, so inside the segment payload
+        // the field lives 32 bytes earlier. Writing the hash at the file offset *inside* the segment
+        // (the old behaviour) landed on esp_app_desc_t.min/max_efuse_blk_rev_full and mmu_page_size,
+        // making ESP32-S3/C3 (IDF 5.x) bootloaders reject the image ("requires efuse blk rev >= v53.1").
+        constexpr int32_t kImageAndSegmentHeader = 24 + 8;
+        const int32_t sha = elfSha256Offset - kImageAndSegmentHeader;
+        if (sha >= 16 && seg.isDrom && seg.data.size() >= static_cast<size_t>(sha) + 32) {
             if (readU32LE(seg.data.data()) == 0xABCD5432u) {
-                std::memcpy(seg.data.data() + elfSha256Offset, elfSha, 32);
+                std::memcpy(seg.data.data() + sha, elfSha, 32);
             }
         }
     }
