@@ -101,6 +101,11 @@ class ProjectManager(
                         |    Serial.printf("Free Heap: %u bytes\n", ESP.getFreeHeap());
                         |}
                     """.trimMargin()
+                    PlatformFamily.STM8 -> """
+                        |// STM8 projects use the "STM8 C (SDCC)" build system, not Arduino sketches.
+                        |void setup() {}
+                        |void loop() {}
+                    """.trimMargin()
                     PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> """
                         |#include <Arduino.h>
                         |
@@ -166,6 +171,39 @@ class ProjectManager(
                     """.trimMargin()
                 )
                 "main/main.c"
+            }
+            ProjectBuildSystem.SDCC_C -> {
+                File(projectRoot, "main.c").writeText(
+                    """
+                    |// ARDROID STM8 blink (SDCC). Target: $boardId
+                    |// LED on PB5 (typical STM8S103F3 / STM8S003F3 breakout board, active low).
+                    |#include <stdint.h>
+                    |
+                    |#define CLK_CKDIVR (*(volatile uint8_t *)0x50C6)
+                    |#define PB_ODR     (*(volatile uint8_t *)0x5005)
+                    |#define PB_DDR     (*(volatile uint8_t *)0x5007)
+                    |#define PB_CR1     (*(volatile uint8_t *)0x5008)
+                    |#define LED_BIT    5
+                    |
+                    |static void delay(volatile uint16_t n) {
+                    |    while (n--) {
+                    |        volatile uint16_t i = 800;
+                    |        while (i--) { }
+                    |    }
+                    |}
+                    |
+                    |void main(void) {
+                    |    CLK_CKDIVR = 0x00;            // HSI at full 16 MHz
+                    |    PB_DDR |= (1 << LED_BIT);     // PB5 output
+                    |    PB_CR1 |= (1 << LED_BIT);     // push-pull
+                    |    while (1) {
+                    |        PB_ODR ^= (1 << LED_BIT);
+                    |        delay(500);
+                    |    }
+                    |}
+                    """.trimMargin()
+                )
+                "main.c"
             }
             ProjectBuildSystem.PICO_SDK_CMAKE -> {
                 val mcuTarget = if (family == PlatformFamily.RP_PICO2) "rp2350" else "rp2040"
