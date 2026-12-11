@@ -11,6 +11,36 @@ object BuiltInExamples {
         else -> "LED_BUILTIN"
     }
 
+    /** C examples for the STM8 extension (SDCC, no Arduino core). */
+    fun stm8(): List<ExampleSketch> = listOf(
+        ExampleSketch("STM8 (SDCC)", "Blink_PB5", """
+            |// Blinks the LED on PB5 (active low on most STM8S103F3 / STM8S003F3 breakout boards).
+            |#include <stdint.h>
+            |
+            |#define CLK_CKDIVR (*(volatile uint8_t *)0x50C6)
+            |#define PB_ODR     (*(volatile uint8_t *)0x5005)
+            |#define PB_DDR     (*(volatile uint8_t *)0x5007)
+            |#define PB_CR1     (*(volatile uint8_t *)0x5008)
+            |
+            |static void delay(volatile uint16_t n) {
+            |    while (n--) {
+            |        volatile uint16_t i = 800;
+            |        while (i--) { }
+            |    }
+            |}
+            |
+            |void main(void) {
+            |    CLK_CKDIVR = 0x00;
+            |    PB_DDR |= (1 << 5);
+            |    PB_CR1 |= (1 << 5);
+            |    while (1) {
+            |        PB_ODR ^= (1 << 5);
+            |        delay(500);
+            |    }
+            |}
+        """.trimMargin()),
+    )
+
     fun basics(board: BoardSpec?): List<ExampleSketch> {
         val led = led(board)
         return listOf(
