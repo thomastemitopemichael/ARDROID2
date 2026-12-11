@@ -1,0 +1,86 @@
+name: Build SDCC (Android ARM64)
+
+# Stage 0 risk test (b): does SDCC build for Android arm64 and run on the tablet?
+# Step 1 builds SDCC natively (for the STM8 headers and libraries, which are plain data).
+# Step 2 cross-builds the compiler programs for Android with the NDK. They cannot run on the CI machine,
+# so the device libraries are NOT rebuilt there ("make -k" keeps going past that stage).
+on:
+  workflow_dispatch:
+
+jobs:
+  build-sdcc-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      SDCC_V: "4.4.0"
+      API: "24"
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex texinfo curl bzip2 xz-utils zlib1g-dev libboost-dev gawk
+
+      - name: Download SDCC source
+        run: |
+          mkdir -p /tmp/src && cd /tmp/src
+          curl -fSL "https://downloads.sourceforge.net/project/sdcc/sdcc/$SDCC_V/sdcc-src-$SDCC_V.tar.bz2" | tar -xj
+          mv sdcc-$SDCC_V sdcc-src
+
+      - name: Native build (STM8 headers and libraries)
+        run: |
+          mkdir -p /tmp/host-build && cd /tmp/host-build
+          /tmp/src/sdcc-src/configure --prefix=/tmp/sdcc-host \
+            --disable-mcs51-port --disable-z80-port --disable-z180-port --disable-r2k-port --disable-r2ka-port \
+            --disable-r3ka-port --disable-sm83-port --disable-tlcs90-port --disable-ez80_z80-port --disable-z80n-port \
+            --disable-ds390-port --disable-ds400-port --disable-pic14-port --disable-pic16-port --disable-hc08-port \
+            --disable-s08-port --disable-mos6502-port --disable-mos65c02-port --disable-f8-port --disable-pdk13-port \
+            --disable-pdk14-port --disable-pdk15-port --disable-ucsim --disable-doc
+          make -j"$(nproc)"
+          make install
+          test -d /tmp/sdcc-host/share/sdcc/lib/stm8
+          /tmp/sdcc-host/bin/sdcc --version
+
+      - name: Cross-build the compiler programs for Android arm64
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724" >/dev/null
+          N="$SDK_DIR/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "NDK_BIN=$N" >> "$GITHUB_ENV"
+          export CC="$N/aarch64-linux-android$API-clang" CXX="$N/aarch64-linux-android$API-clang++"
+          export AR="$N/llvm-ar" RANLIB="$N/llvm-ranlib" STRIP="$N/llvm-strip"
+          export CC_FOR_BUILD=gcc CXX_FOR_BUILD=g++
+          export CFLAGS="-O2 -fPIE" CXXFLAGS="-O2 -fPIE"
+          export LDFLAGS="-pie -static-libstdc++ -Wl,-z,max-page-size=16384"
+          mkdir -p /tmp/android-build && cd /tmp/android-build
+          /tmp/src/sdcc-src/configure --build=x86_64-linux-gnu --host=aarch64-linux-android --prefix=/tmp/sdcc-android \
+            --disable-mcs51-port --disable-z80-port --disable-z180-port --disable-r2k-port --disable-r2ka-port \
+            --disable-r3ka-port --disable-sm83-port --disable-tlcs90-port --disable-ez80_z80-port --disable-z80n-port \
+            --disable-ds390-port --disable-ds400-port --disable-pic14-port --disable-pic16-port --disable-hc08-port \
+            --disable-s08-port --disable-mos6502-port --disable-mos65c02-port --disable-f8-port --disable-pdk13-port \
+            --disable-pdk14-port --disable-pdk15-port --disable-ucsim --disable-doc
+          # -k: the device-library stage tries to run the Android sdcc on this machine and fails; we do not need it.
+          make -k -j"$(nproc)" || true
+          ls -la bin || true
+
+      - name: Verify and package
+        run: |
+          set -e
+          B=/tmp/android-build/bin
+          mkdir -p /tmp/sdcc-pkg/sdcc/bin /tmp/sdcc-pkg/sdcc/share
+          for t in sdcc sdcpp sdasstm8 sdldstm8; do
+            test -f "$B/$t"
+            "$NDK_BIN/llvm-strip" -o "/tmp/sdcc-pkg/sdcc/bin/$t" "$B/$t"
+          done
+          cp -a /tmp/sdcc-host/share/sdcc /tmp/sdcc-pkg/sdcc/share/sdcc
+          test -d /tmp/sdcc-pkg/sdcc/share/sdcc/lib/stm8
+          test -d /tmp/sdcc-pkg/sdcc/share/sdcc/include
+          "$NDK_BIN/llvm-readelf" -h -l /tmp/sdcc-pkg/sdcc/bin/sdcc | tee /tmp/check.txt
+          grep -q "Machine:.*AArch64" /tmp/check.txt
+          grep -q "/system/bin/linker64" /tmp/check.txt
+          tar -cJf /tmp/ardroid-sdcc-android-arm64.tar.xz -C /tmp/sdcc-pkg sdcc
+          ls -la /tmp/ardroid-sdcc-android-arm64.tar.xz
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sdcc-aarch64-linux-android
+          path: /tmp/ardroid-sdcc-android-arm64.tar.xz
