@@ -44,6 +44,10 @@ class BoardRepository(
     val esp32MissingChipLibsFlow: StateFlow<List<String>> = _esp32MissingChipLibs.asStateFlow()
 
     companion object {
+        private val BOARDS_TXT_SKIP_DIRS = setOf(
+            "tools", "libraries", "cores", "variants", "examples", "docs", "bootloaders", ".git",
+        )
+
         val OFFICIAL_INDEX_URLS = listOf(
             "https://downloads.arduino.cc/packages/package_index.json",
             "https://espressif.github.io/arduino-esp32/package_esp32_index.json",
@@ -98,7 +102,13 @@ class BoardRepository(
 
         for (inst in installedList) {
             val pkgDir = File(inst.installPath)
-            val boardsTxtFiles = pkgDir.walkTopDown().filter { it.isFile && it.name == "boards.txt" }.toList()
+            // boards.txt sits at (or just below) the package root. Do not walk whole cores (the ESP32 core has tens of
+            // thousands of files): limit depth and skip the big data folders so the board list is ready quickly.
+            val boardsTxtFiles = pkgDir.walkTopDown()
+                .maxDepth(4)
+                .onEnter { it == pkgDir || it.name !in BOARDS_TXT_SKIP_DIRS }
+                .filter { it.isFile && it.name == "boards.txt" }
+                .toList()
             for (bt in boardsTxtFiles) {
                 val family = when (inst.architecture) {
                     "esp32" -> PlatformFamily.ESP32
@@ -114,6 +124,8 @@ class BoardRepository(
                 )
                 parsedBoards.forEach { b -> boardsMap[b.id] = b }
             }
+            // Publish after each package so installed boards (e.g. LGT8F328) show up as soon as they are parsed.
+            _boards.value = boardsMap.values.toList()
         }
         _boards.value = boardsMap.values.toList()
         _esp32MissingChipLibs.value = computeMissingEsp32ChipLibs(installedById.containsKey("esp32:esp32"))
