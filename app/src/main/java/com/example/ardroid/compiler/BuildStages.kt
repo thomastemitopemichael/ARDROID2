@@ -29,8 +29,20 @@ object BuildStages {
         platformTxt.find(t)?.let { return "\u2713 Using board core ${it.groupValues[1]}" }
         coreCount.find(t)?.let { return "Compiling core (${it.groupValues[1]} files) ..." }
         if (ar.containsMatchIn(t)) return "\u2713 Archiving built core (core.a)"
-        ld.find(t)?.let { return "Generating ELF file ${it.groupValues[1]} ..." }
-        img.find(t)?.let { return "\u2713 Creating BIN file ${it.groupValues[1]} (${it.groupValues[2]} bytes), flashed at 0x10000" }
+        ld.find(t)?.let {
+            val name = it.groupValues[1]
+            return if (name.endsWith(".elf")) "Generating ELF file $name ..." else "Linking $name ..."
+        }
+        img.find(t)?.let {
+            val name = it.groupValues[1]
+            val bytes = it.groupValues[2]
+            return when {
+                name.endsWith(".hex") -> "\u2713 Creating HEX file $name ($bytes bytes)"
+                name.endsWith(".uf2") -> "\u2713 Creating UF2 file $name ($bytes bytes)"
+                // Only ESP32 app images are flashed at 0x10000.
+                else -> "\u2713 Creating BIN file $name ($bytes bytes), flashed at 0x10000"
+            }
+        }
         part.find(t)?.let { return "\u2713 Creating partition table ${it.groupValues[1]} from ${it.groupValues[3]} (${it.groupValues[2]} bytes), flashed at 0x8000" }
         if (bootApp0.containsMatchIn(t)) return "\u2713 Copying boot_app0.bin (0xe000)"
         boot.find(t)?.let { return "\u2713 Creating bootloader ${it.groupValues[1]} from ${it.groupValues[3]} (${it.groupValues[2]} bytes)" }
