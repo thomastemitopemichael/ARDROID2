@@ -278,6 +278,12 @@ class UsbSerialManager(private val context: Context) {
             )
         }
 
+        if (kind == UsbDriverKind.ST_LINK) {
+            return Result.failure(
+                IllegalStateException("An ST-Link is a programmer, not a serial port. Use Upload (STM8 SWIM) instead.")
+            )
+        }
+
         val conn = mgr.openDevice(dev)
             ?: return Result.failure(IllegalStateException("Failed to open UsbDeviceConnection"))
 
@@ -336,7 +342,54 @@ class UsbSerialManager(private val context: Context) {
         return Result.success(serialConn)
     }
 
+    /** Opens the raw bulk pipe of an ST-Link (vendor 0x0483). The caller owns and must close it. */
+    fun openStLink(deviceId: Int): Result<StLinkConnection> {
+        val mgr = usbManager ?: return Result.failure(IllegalStateException("UsbManager unavailable on this device"))
+        val dev = mgr.deviceList.values.firstOrNull { it.deviceId == deviceId }
+            ?: return Result.failure(IllegalStateException("Selected USB device disconnected"))
+        if (dev.vendorId != 0x0483) {
+            return Result.failure(IllegalStateException("The selected USB device is not an ST-Link (vendor %04X).".format(dev.vendorId)))
+        }
+        if (!mgr.hasPermission(dev)) {
+            requestPermission(deviceId)
+            return Result.failure(IllegalStateException("USB permission required for the ST-Link. Accept the Android prompt and retry."))
+        }
+        var iface: UsbInterface? = null
+        var inEp: UsbEndpoint? = null
+        var outEp: UsbEndpoint? = null
+        for (i in 0 until dev.interfaceCount) {
+            val candidate = dev.getInterface(i)
+            var foundIn: UsbEndpoint? = null
+            var foundOut: UsbEndpoint? = null
+            for (e in 0 until candidate.endpointCount) {
+                val ep = candidate.getEndpoint(e)
+                if (ep.type != UsbConstants.USB_ENDPOINT_XFER_BULK) continue
+                if (ep.direction == UsbConstants.USB_DIR_IN) {
+                    // V2 also has a trace endpoint (0x83); prefer 0x81 for replies.
+                    if (foundIn == null || ep.address == 0x81) foundIn = ep
+                } else if (foundOut == null) {
+                    foundOut = ep
+                }
+            }
+            if (foundIn != null && foundOut != null) {
+                iface = candidate; inEp = foundIn; outEp = foundOut
+                break
+            }
+        }
+        if (iface == null || inEp == null || outEp == null) {
+            return Result.failure(IllegalStateException("No bulk endpoints found on the ST-Link"))
+        }
+        val conn = mgr.openDevice(dev)
+            ?: return Result.failure(IllegalStateException("Failed to open the ST-Link USB connection"))
+        if (!conn.claimInterface(iface, true)) {
+            conn.close()
+            return Result.failure(IllegalStateException("Failed to claim the ST-Link USB interface"))
+        }
+        return Result.success(StLinkConnection(dev, conn, iface, inEp, outEp))
+    }
+
     private fun classifyDriver(dev: UsbDevice): UsbDriverKind = when (dev.vendorId) {
+        0x0483 -> UsbDriverKind.ST_LINK
         0x10C4 -> UsbDriverKind.CP210X
         0x1A86 -> UsbDriverKind.CH340
         0x0403 -> UsbDriverKind.FTDI
