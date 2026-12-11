@@ -36,7 +36,7 @@ class ExampleRepository(private val storage: WorkspaceStorageManager) {
 
     fun groupsFor(board: BoardSpec?): List<ExampleGroup> {
         if (board?.family == PlatformFamily.STM8) {
-            return listOf(ExampleGroup("STM8 (SDCC)", BuiltInExamples.stm8()))
+            return BuiltInExamples.stm8().groupBy { it.group }.map { (name, list) -> ExampleGroup(name, list) }
         }
         val groups = mutableListOf<ExampleGroup>()
         groups.add(ExampleGroup("01.Basics", BuiltInExamples.basics(board)))
