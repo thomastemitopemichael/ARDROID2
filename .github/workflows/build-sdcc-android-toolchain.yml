@@ -67,18 +67,31 @@ jobs:
       - name: Verify and package
         run: |
           set -e
-          B=/tmp/android-build/bin
+          R=/tmp/android-build
+          # bin/sdcc and bin/sdcpp in the build tree are tiny wrapper scripts; the real programs live elsewhere.
+          declare -A SRC=(
+            [sdcc]="$R/src/sdcc"
+            [sdcpp]="$R/support/cpp/gcc/cpp"
+            [sdasstm8]="$R/bin/sdasstm8"
+            [sdldstm8]="$R/bin/sdldstm8"
+          )
           mkdir -p /tmp/sdcc-pkg/sdcc/bin /tmp/sdcc-pkg/sdcc/share
           for t in sdcc sdcpp sdasstm8 sdldstm8; do
-            test -f "$B/$t"
-            "$NDK_BIN/llvm-strip" -o "/tmp/sdcc-pkg/sdcc/bin/$t" "$B/$t"
+            f="${SRC[$t]}"
+            test -f "$f" || { echo "missing $f"; exit 1; }
+            # must be a real ELF binary, not a shell wrapper
+            head -c4 "$f" | grep -q "ELF" || { echo "$f is not an ELF binary:"; head -c200 "$f"; exit 1; }
+            "$NDK_BIN/llvm-strip" -o "/tmp/sdcc-pkg/sdcc/bin/$t" "$f"
+            "$NDK_BIN/llvm-readelf" -h -l "/tmp/sdcc-pkg/sdcc/bin/$t" > /tmp/check_$t.txt
+            grep -q "Machine:.*AArch64" /tmp/check_$t.txt
+            grep -q "/system/bin/linker64" /tmp/check_$t.txt
+            # Android only runs position-independent executables
+            grep -q "Type:.*DYN" /tmp/check_$t.txt
+            ls -la "/tmp/sdcc-pkg/sdcc/bin/$t"
           done
           cp -a /tmp/sdcc-host/share/sdcc /tmp/sdcc-pkg/sdcc/share/sdcc
           test -d /tmp/sdcc-pkg/sdcc/share/sdcc/lib/stm8
           test -d /tmp/sdcc-pkg/sdcc/share/sdcc/include
-          "$NDK_BIN/llvm-readelf" -h -l /tmp/sdcc-pkg/sdcc/bin/sdcc | tee /tmp/check.txt
-          grep -q "Machine:.*AArch64" /tmp/check.txt
-          grep -q "/system/bin/linker64" /tmp/check.txt
           tar -cJf /tmp/ardroid-sdcc-android-arm64.tar.xz -C /tmp/sdcc-pkg sdcc
           ls -la /tmp/ardroid-sdcc-android-arm64.tar.xz
 
