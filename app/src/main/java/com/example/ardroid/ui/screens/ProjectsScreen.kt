@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ardroid.core.model.BoardSpec
 import com.example.ardroid.core.model.PlatformFamily
+import com.example.ardroid.extensions.ExtensionRegistry
 import com.example.ardroid.core.model.ProjectBuildSystem
 import com.example.ardroid.core.model.StorageSummary
 import com.example.ardroid.storage.ProjectEntity
@@ -79,6 +80,7 @@ fun ProjectsScreen(
     onImportZip: (String, Uri) -> Unit,
     onExportZip: (Uri) -> Unit,
     onNavigateToEditor: () -> Unit,
+    enabledExtensions: Set<String> = emptySet(),
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ProjectEntity?>(null) }
@@ -318,6 +320,7 @@ fun ProjectsScreen(
     if (showCreateDialog) {
         CreateProjectDialog(
             boards = boards,
+            enabledExtensions = enabledExtensions,
             onDismiss = { showCreateDialog = false },
             onCreate = { name, family, sys, boardId ->
                 showCreateDialog = false
@@ -408,6 +411,7 @@ private fun CreateProjectDialog(
     boards: List<BoardSpec>,
     onDismiss: () -> Unit,
     onCreate: (String, PlatformFamily, ProjectBuildSystem, String) -> Unit,
+    enabledExtensions: Set<String>,
 ) {
     var name by remember { mutableStateOf("MyFirmware") }
     var selectedFamily by remember { mutableStateOf(PlatformFamily.ARDUINO_AVR) }
@@ -425,6 +429,7 @@ private fun CreateProjectDialog(
             PlatformFamily.ARDUINO_AVR -> listOf(ProjectBuildSystem.ARDUINO_SKETCH)
             PlatformFamily.ESP32 -> listOf(ProjectBuildSystem.ARDUINO_SKETCH, ProjectBuildSystem.ESP_IDF_CMAKE)
             PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> listOf(ProjectBuildSystem.PICO_SDK_CMAKE, ProjectBuildSystem.ARDUINO_SKETCH)
+            PlatformFamily.STM8 -> listOf(ProjectBuildSystem.SDCC_C)
         }
     }
 
@@ -461,7 +466,7 @@ private fun CreateProjectDialog(
                         expanded = familyExpanded,
                         onDismissRequest = { familyExpanded = false },
                     ) {
-                        PlatformFamily.entries.forEach { fam ->
+                        PlatformFamily.entries.filter { ExtensionRegistry.isFamilyAvailable(it, enabledExtensions) }.forEach { fam ->
                             DropdownMenuItem(
                                 text = { Text(fam.displayName) },
                                 onClick = {
@@ -470,6 +475,7 @@ private fun CreateProjectDialog(
                                         PlatformFamily.ARDUINO_AVR -> ProjectBuildSystem.ARDUINO_SKETCH
                                         PlatformFamily.ESP32 -> ProjectBuildSystem.ARDUINO_SKETCH
                                         PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> ProjectBuildSystem.PICO_SDK_CMAKE
+                                        PlatformFamily.STM8 -> ProjectBuildSystem.SDCC_C
                                     }
                                     familyExpanded = false
                                 },
