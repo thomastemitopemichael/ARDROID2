@@ -23,6 +23,8 @@ import com.example.ardroid.core.model.ToolchainInfo
 import com.example.ardroid.core.model.UsbDeviceEntry
 import com.example.ardroid.editor.CodeEditorEngine
 import com.example.ardroid.editor.EditorTab
+import com.example.ardroid.extensions.ExtensionTestKind
+import com.example.ardroid.extensions.ExtensionTests
 import com.example.ardroid.librarymanager.LibraryRepository
 import com.example.ardroid.project.ProjectManager
 import com.example.ardroid.serialmonitor.SerialMonitorManager
@@ -149,6 +151,29 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
     val isRunningPoc: StateFlow<Boolean> = _isRunningPoc.asStateFlow()
 
     private var buildJob: Job? = null
+
+    // --- Extensions ---
+
+    private val extensionTests = ExtensionTests(application, toolchainManager, usbManager)
+    private val _extensionTestOutput = MutableStateFlow("")
+    val extensionTestOutput: StateFlow<String> = _extensionTestOutput.asStateFlow()
+    private val _extensionTestRunning = MutableStateFlow(false)
+    val extensionTestRunning: StateFlow<Boolean> = _extensionTestRunning.asStateFlow()
+
+    fun setExtensionEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setExtensionEnabled(id, enabled) }
+    }
+
+    fun runExtensionTest(kind: ExtensionTestKind) {
+        if (_extensionTestRunning.value) return
+        _extensionTestRunning.value = true
+        _extensionTestOutput.value = "Running ${kind.name}..."
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) { extensionTests.run(kind) }
+            _extensionTestOutput.value = report
+            _extensionTestRunning.value = false
+        }
+    }
 
     init {
         usbManager.register()
@@ -745,6 +770,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 PlatformFamily.ARDUINO_AVR -> "IHEX"
                 PlatformFamily.ESP32 -> "BIN"
                 PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> "UF2"
+                PlatformFamily.STM8 -> "IHEX"
             }
             if (format != expected) {
                 val want = when (expected) { "IHEX" -> ".hex"; "UF2" -> ".uf2"; else -> ".bin" }
@@ -859,7 +885,9 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val created = projectManager.createProject(
-                example.name, board.family, ProjectBuildSystem.ARDUINO_SKETCH, board.id,
+                example.name, board.family,
+                if (board.family == PlatformFamily.STM8) ProjectBuildSystem.SDCC_C else ProjectBuildSystem.ARDUINO_SKETCH,
+                board.id,
             )
             val mainRel = created.activeFileRelativePath
             val primary = files.keys.firstOrNull { it.substringBeforeLast('.').substringAfterLast('/') == example.name && it.endsWith(".ino") }

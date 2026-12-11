@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.BuildCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
@@ -62,8 +63,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ardroid.extensions.ExtensionRegistry
 import com.example.ardroid.ui.screens.BoardsScreen
 import com.example.ardroid.ui.screens.EditorScreen
+import com.example.ardroid.ui.screens.ExtensionsScreen
 import com.example.ardroid.ui.screens.LibrariesScreen
 import com.example.ardroid.ui.screens.ProjectsScreen
 import com.example.ardroid.ui.screens.SerialMonitorScreen
@@ -80,6 +83,7 @@ import kotlinx.serialization.Serializable
 @Serializable object ToolchainsRoute
 @Serializable object SerialRoute
 @Serializable object SettingsRoute
+@Serializable object ExtensionsRoute
 
 private data class NavItemSpec(
     val route: Any,
@@ -128,6 +132,8 @@ fun ArdroidApp(
     val packageTaskStatus by viewModel.packageTaskStatus.collectAsStateWithLifecycle()
     val storageSummary by viewModel.storageSummary.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val extensionTestOutput by viewModel.extensionTestOutput.collectAsStateWithLifecycle()
+    val extensionTestRunning by viewModel.extensionTestRunning.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
@@ -150,6 +156,7 @@ fun ArdroidApp(
             NavItemSpec(ToolchainsRoute, "Toolchains", Icons.Default.BuildCircle, "nav_toolchains"),
             NavItemSpec(SerialRoute, "Serial", Icons.Default.Terminal, "nav_serial"),
             NavItemSpec(SettingsRoute, "Settings", Icons.Default.Settings, "nav_settings"),
+            NavItemSpec(ExtensionsRoute, "Extensions", Icons.Default.Extension, "nav_extensions"),
         )
     }
     val phoneBottomItems = remember { allNavItems.take(4) + allNavItems[5] }
@@ -171,6 +178,9 @@ fun ArdroidApp(
     val onEditorRoute = currentDest?.hasRoute(EditorRoute::class) == true
     val hideChrome = focusMode && onEditorRoute
 
+    val visibleBoards = remember(boards, settings.enabledExtensions) {
+        boards.filter { ExtensionRegistry.isFamilyAvailable(it.family, settings.enabledExtensions) }
+    }
     val activeBoardArch = boards.firstOrNull { it.id == activeProject?.targetBoardId }?.architecture ?: "avr"
 
     ArdroidTheme(darkTheme = settings.darkTheme) {
@@ -246,6 +256,12 @@ fun ArdroidApp(
                                     modifier = Modifier.testTag("topbar_toolchains_button"),
                                 ) {
                                     Icon(Icons.Default.BuildCircle, contentDescription = "Toolchains")
+                                }
+                                IconButton(
+                                    onClick = { navigateTo(ExtensionsRoute) },
+                                    modifier = Modifier.testTag("topbar_extensions_button"),
+                                ) {
+                                    Icon(Icons.Default.Extension, contentDescription = "Extensions")
                                 }
                                 IconButton(
                                     onClick = { navigateTo(SettingsRoute) },
@@ -329,7 +345,7 @@ fun ArdroidApp(
                                     ProjectsScreen(
                                         projects = projects,
                                         activeProject = activeProject,
-                                        boards = boards,
+                                        boards = visibleBoards,
                                         storageSummary = storageSummary,
                                         onOpenProject = viewModel::openProject,
                                         onCreateProject = viewModel::createProject,
@@ -339,6 +355,7 @@ fun ArdroidApp(
                                         onImportZip = viewModel::importProjectFromZip,
                                         onExportZip = viewModel::exportActiveProject,
                                         onNavigateToEditor = { navigateTo(EditorRoute) },
+                                        enabledExtensions = settings.enabledExtensions,
                                     )
                                 }
                                 composable<EditorRoute> {
@@ -347,7 +364,7 @@ fun ArdroidApp(
                                         files = projectFiles,
                                         openTabs = openTabs,
                                         activeTabPath = activeTabPath,
-                                        boards = boards,
+                                        boards = visibleBoards,
                                         usbDevices = usbDevices,
                                         selectedUsbDeviceId = selectedUsbDeviceId,
                                         settings = settings,
@@ -398,7 +415,7 @@ fun ArdroidApp(
                                 composable<BoardsRoute> {
                                     BoardsScreen(
                                         packages = boardPackages,
-                                        boards = boards,
+                                        boards = visibleBoards,
                                         esp32MissingChipLibs = esp32MissingChipLibs,
                                         activeBoardId = activeProject?.targetBoardId,
                                         isOnline = isOnline,
@@ -469,6 +486,15 @@ fun ArdroidApp(
                                         onToggleTimestamps = { v -> scope.launch { viewModel.settingsRepo.setSerialShowTimestamps(v) } },
                                         onToggleAutoScroll = { v -> scope.launch { viewModel.settingsRepo.setSerialAutoScroll(v) } },
                                         onToggleNewline = { v -> scope.launch { viewModel.settingsRepo.setSerialSendNewline(v) } },
+                                    )
+                                }
+                                composable<ExtensionsRoute> {
+                                    ExtensionsScreen(
+                                        enabledIds = settings.enabledExtensions,
+                                        testOutput = extensionTestOutput,
+                                        testRunning = extensionTestRunning,
+                                        onSetEnabled = viewModel::setExtensionEnabled,
+                                        onRunTest = viewModel::runExtensionTest,
                                     )
                                 }
                                 composable<SettingsRoute> {
