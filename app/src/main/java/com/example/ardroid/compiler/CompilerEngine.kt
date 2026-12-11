@@ -88,6 +88,10 @@ class CompilerEngine(
         try {
             currentCoroutineContext().ensureActive()
 
+            if (board.family == PlatformFamily.STM8 || buildSystem == ProjectBuildSystem.SDCC_C) {
+                return@withContext compileStm8(project, board, buildSystem, projectRoot, buildOutDir, startMs, console, ::emit)
+            }
+
             // Step 1: Collect source files
             // Skip VCS/IDE/test folders so imported repositories don't pull in unrelated sources.
             val skipDirNames = setOf(".git", ".github", ".pio", ".vscode", ".idea", "node_modules", "examples", "example", "test", "tests", "docs", "doc")
@@ -226,6 +230,7 @@ class CompilerEngine(
                 PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> {
                     if (buildSystem == ProjectBuildSystem.PICO_SDK_CMAKE) listOf("cmake") else listOf("arm-none-eabi-g++")
                 }
+                PlatformFamily.STM8 -> listOf("sdcc") // handled earlier by compileStm8; kept for exhaustiveness
             }
             val requiredCompilerBin = compilerCandidates.first()
 
@@ -754,6 +759,37 @@ class CompilerEngine(
     }
 
     @Volatile private var xtensaDynConfigPath: String? = null
+
+    private suspend fun compileStm8(
+        project: ProjectEntity,
+        board: BoardSpec,
+        buildSystem: ProjectBuildSystem,
+        projectRoot: File,
+        buildOutDir: File,
+        startMs: Long,
+        console: StringBuilder,
+        emit: (String) -> Unit,
+    ): BuildResult {
+        val sdccRoot = toolchainManager.bundledSdccRoot()
+        if (sdccRoot == null) {
+            emit("[ERROR] This APK has no SDCC. Run the 'Build SDCC (Android ARM64)' workflow, then rebuild the APK.")
+            return recordAndReturn(
+                project, board, buildSystem, false, 127, startMs, console.toString(),
+                emptyList(), emptyList(), null, "MISSING_TOOLCHAIN",
+            )
+        }
+        emit("[TOOLCHAIN] Bundled SDCC at ${sdccRoot.absolutePath}")
+        val flags = project.customBuildFlags.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val outcome = Stm8SdccBuilder(sdccRoot, File(toolchainManager.appCacheDir(), "sdcc-tmp"))
+            .build(project.name, projectRoot, buildOutDir, board, flags, emit)
+        if (outcome.success) emit("=== Build Succeeded (${System.currentTimeMillis() - startMs} ms) ===")
+        return recordAndReturn(
+            project, board, buildSystem, outcome.success, outcome.exitCode, startMs, console.toString(),
+            outcome.diagnostics, outcome.artifacts, null, outcome.failureCategory,
+            verifiedToolchainId = if (outcome.success) "stm8:sdcc" else null,
+            verifiedCompilationSummary = if (outcome.success) outcome.summary else null,
+        )
+    }
 
     private fun runProcessStreaming(
         command: List<String>,
