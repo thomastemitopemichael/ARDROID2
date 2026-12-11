@@ -8,6 +8,7 @@ enum class PlatformFamily(val displayName: String, val shortTag: String) {
     ESP32("Espressif ESP32", "ESP32"),
     RP_PICO("Raspberry Pi Pico", "RP2040"),
     RP_PICO2("Raspberry Pi Pico 2", "RP2350"),
+    STM8("STMicroelectronics STM8", "STM8"),
 }
 
 @Serializable
@@ -15,6 +16,7 @@ enum class ProjectBuildSystem(val label: String) {
     ARDUINO_SKETCH("Arduino Sketch (.ino)"),
     ESP_IDF_CMAKE("ESP-IDF (CMake)"),
     PICO_SDK_CMAKE("Pico SDK (CMake)"),
+    SDCC_C("STM8 C (SDCC)"),
 }
 
 @Serializable
@@ -170,6 +172,7 @@ enum class UsbDriverKind(val label: String) {
     FTDI("FTDI"),
     PL2303("PL2303"),
     RP_BOOTSEL("RP2040/RP2350 BOOTSEL"),
+    ST_LINK("ST-Link (SWIM)"),
     UNKNOWN("USB Serial"),
 }
 
