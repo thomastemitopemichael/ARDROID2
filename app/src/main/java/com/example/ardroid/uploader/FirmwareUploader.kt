@@ -135,6 +135,7 @@ class FirmwareUploader(
         return@withContext when (board.family) {
             PlatformFamily.ARDUINO_AVR -> uploadAvr(board, artifactFile, deviceId, avrBaud, ::emit)
             PlatformFamily.ESP32 -> uploadEsp32(board, artifactFile, allArtifacts, deviceId, flashBaud, espFlashOffset, ::emit)
+            PlatformFamily.STM8 -> Stm8SwimUploader(usbManager).upload(board, artifactFile, deviceId, ::emit)
         }
     }
 
