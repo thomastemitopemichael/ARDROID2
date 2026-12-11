@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.example.ardroid.extensions.ExtensionRegistry
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -34,6 +36,8 @@ data class IdeSettings(
     val lastProjectId: String = "",
     val customToolchainDir: String = "",
     val verifiedToolchains: Map<String, String> = emptyMap(),
+    /** Ids of the extensions the user switched on (see ExtensionRegistry). */
+    val enabledExtensions: Set<String> = ExtensionRegistry.defaultEnabledIds(),
 )
 
 class SettingsRepository(private val context: Context) {
@@ -56,6 +60,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_PROJECT_ID = stringPreferencesKey("last_project_id")
         val CUSTOM_TOOLCHAIN_DIR = stringPreferencesKey("custom_toolchain_dir")
         val VERIFIED_TOOLCHAINS_JSON = stringPreferencesKey("verified_toolchains_json")
+        val ENABLED_EXTENSIONS = stringSetPreferencesKey("enabled_extensions")
         val FOLD_STATE_JSON = stringPreferencesKey("code_fold_state_json")
     }
 
@@ -80,6 +85,7 @@ class SettingsRepository(private val context: Context) {
             lastProjectId = prefs[Keys.LAST_PROJECT_ID] ?: "",
             customToolchainDir = prefs[Keys.CUSTOM_TOOLCHAIN_DIR] ?: "",
             verifiedToolchains = verifiedMap,
+            enabledExtensions = prefs[Keys.ENABLED_EXTENSIONS] ?: ExtensionRegistry.defaultEnabledIds(),
         )
     }
 
@@ -141,6 +147,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCustomToolchainDir(path: String) {
         context.ardroidPrefs.edit { it[Keys.CUSTOM_TOOLCHAIN_DIR] = path.trim() }
+    }
+
+    suspend fun setExtensionEnabled(id: String, enabled: Boolean) {
+        context.ardroidPrefs.edit { prefs ->
+            val current = (prefs[Keys.ENABLED_EXTENSIONS] ?: ExtensionRegistry.defaultEnabledIds()).toMutableSet()
+            if (enabled) current.add(id) else current.remove(id)
+            prefs[Keys.ENABLED_EXTENSIONS] = current
+        }
     }
 
     suspend fun recordVerifiedToolchainCompilation(toolchainId: String, summary: String) {
