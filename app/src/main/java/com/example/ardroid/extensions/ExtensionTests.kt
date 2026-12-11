@@ -60,6 +60,11 @@ class ExtensionTests(
         out.appendLine("bin/sdcc -> ${runCatching { java.nio.file.Files.readSymbolicLink(sdcc.toPath()) }.getOrNull()}")
         val builder = Stm8SdccBuilder(root, File(toolchains.appCacheDir(), "sdcc-tmp"))
         val work = File(toolchains.appCacheDir(), "sdcc-test").apply { deleteRecursively(); mkdirs() }
+        val cc1 = builder.findCc1()
+        out.appendLine(
+            "cc1 -> " + (cc1?.let { "${it.path} => ${runCatching { java.nio.file.Files.readSymbolicLink(it.toPath()) }.getOrNull()} " +
+                "(exists=${it.exists()}, executable=${it.canExecute()})" } ?: "NOT FOUND under ${File(root, "libexec").path}"),
+        )
         val ver = StringBuilder()
         val rc = builder.runTool(listOf(sdcc.path, "--version"), work) { ver.appendLine(it) }
         out.appendLine("sdcc --version (exit $rc): ${ver.toString().trim()}")
