@@ -206,6 +206,11 @@ jobs:
             cp -L "$T/bin/$t" "$JNI/libsdcc_$t.so"; chmod u+w "$JNI/libsdcc_$t.so"
             echo "bin/$t libsdcc_$t.so" >> "$MAP"
           done
+          # sdcpp is only the GCC driver: it runs cc1 from libexec/sdcc/<triple>/<ver>/, so ship that as well.
+          CC1="$(find "$T/libexec/sdcc" -type f -name cc1 | head -n 1)"
+          if [ -z "$CC1" ]; then echo "::error::SDCC package has no cc1 (sdcpp cannot preprocess without it)"; exit 1; fi
+          cp -L "$CC1" "$JNI/libsdcc_cc1.so"; chmod u+w "$JNI/libsdcc_cc1.so"
+          echo "${CC1#$T/} libsdcc_cc1.so" >> "$MAP"
           (cd "$T" && zip -qr "$ROOT/assets/sdcc-data.zip" share)
 
       - name: Add the Android AVR compiler (LGT8F328P)
