@@ -149,6 +149,10 @@ class Stm8SdccBuilder(
     private fun fail(code: Int, category: String, summary: String) =
         Stm8BuildOutcome(false, code, category, emptyList(), emptyList(), summary)
 
+    /** The cc1 symlink/file the APK installs under libexec/, or null if the package does not have one. */
+    fun findCc1(): File? = File(sdccRoot, "libexec").takeIf { it.isDirectory }?.walkTopDown()
+        ?.firstOrNull { it.name == "cc1" && (it.isFile || java.nio.file.Files.isSymbolicLink(it.toPath())) }
+
     /** Runs one SDCC process with PATH/SDCC_HOME/TMPDIR set for the bundled layout. Named runTool so it never shadows stdlib run. */
     fun runTool(command: List<String>, workDir: File, onLine: (String) -> Unit): Int {
         tmpDir.mkdirs()
@@ -156,6 +160,9 @@ class Stm8SdccBuilder(
         val env = pb.environment()
         env["SDCC_HOME"] = sdccRoot.absolutePath
         env["PATH"] = File(sdccRoot, "bin").absolutePath + ":" + (env["PATH"] ?: "/system/bin")
+        // sdcpp is a GCC driver that must start cc1. Point it at the folder holding cc1 so it does not depend on
+        // guessing its own install prefix (when it cannot find cc1 Android reports a misleading "Permission denied").
+        findCc1()?.parentFile?.let { env["COMPILER_PATH"] = it.absolutePath }
         env["TMPDIR"] = tmpDir.absolutePath
         env["TMP"] = tmpDir.absolutePath
         env["TEMP"] = tmpDir.absolutePath
