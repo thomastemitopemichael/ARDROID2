@@ -148,6 +148,7 @@ object BoardsTxtParser {
             "UF2 Mass Storage (RPI-RP2 / RP2350 BOOTSEL)",
             "1200bps CDC Reboot + UF2",
         )
+        PlatformFamily.STM8 -> listOf("ST-Link V2 SWIM")
     }
 
     private fun inferUf2Family(family: PlatformFamily, mcu: String): Long = when {
@@ -162,11 +163,13 @@ object BoardsTxtParser {
         PlatformFamily.ARDUINO_AVR -> "arduino"
         PlatformFamily.ESP32 -> "esptool"
         PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> "uf2conv"
+        PlatformFamily.STM8 -> "stlink-swim"
     }
 
     private fun defaultBaud(family: PlatformFamily): Int = when (family) {
         PlatformFamily.ARDUINO_AVR -> 115200
         PlatformFamily.ESP32 -> 460800
         PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> 115200
+        PlatformFamily.STM8 -> 0
     }
 }

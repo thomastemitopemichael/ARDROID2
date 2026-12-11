@@ -541,7 +541,32 @@ class BoardRepository(
         ),
     )
 
+    private fun stm8Board(mcu: String, label: String, flashKb: Int, ramKb: Int) = BoardSpec(
+        id = "stm8:sdcc:$mcu",
+        name = "$label (SDCC)",
+        family = PlatformFamily.STM8,
+        packageId = "stm8:sdcc",
+        architecture = "stm8",
+        mcu = mcu,
+        cpuFreqMhz = 16,
+        cores = 1,
+        flashKb = flashKb,
+        ramKb = ramKb,
+        usbSupport = "ST-Link V2 (SWIM, 1 wire)",
+        uploadProtocol = "stlink-swim",
+        uploadSpeed = 0,
+        buildBoard = mcu.uppercase(),
+        buildCore = "",
+        buildVariant = "",
+        supportedUploadMethods = listOf("ST-Link V2 SWIM"),
+        vendorIds = listOf(0x0483),
+        isDefinitionInstalled = true,
+    )
+
     private fun baselineBoardCatalog(): List<BoardSpec> = listOf(
+        stm8Board("stm8s003f3", "STM8S003F3", 8, 1),
+        stm8Board("stm8s103f3", "STM8S103F3", 8, 1),
+        stm8Board("stm8s105k4", "STM8S105K4", 16, 2),
         BoardSpec(
             id = "arduino:avr:uno",
             name = "Arduino Uno R3",
