@@ -13,6 +13,9 @@ object BundledToolchain {
 
     fun installAvr(context: Context): File? = unpack(context, "avr", "libavr_cc1plus.so")
 
+    /** SDCC (STM8): bin/sdcc, sdcpp, sdasstm8, sdldstm8 as libsdcc_*.so, headers and libs from sdcc-data.zip. */
+    fun installSdcc(context: Context): File? = unpack(context, "sdcc", "libsdcc_sdcc.so")
+
     @Synchronized
     private fun unpack(context: Context, name: String, probeLib: String): File? {
         val assets = context.assets

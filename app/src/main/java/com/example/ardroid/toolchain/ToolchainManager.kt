@@ -402,6 +402,11 @@ class ToolchainManager(
         return findExecutableBinary(toolBinaryName, searchDirs)
     }
 
+    /** Unpacked SDCC root (contains bin/sdcc and share/sdcc), or null when this APK has no bundled SDCC. */
+    fun bundledSdccRoot(): File? = BundledToolchain.installSdcc(context)
+
+    fun appCacheDir(): File = context.cacheDir
+
     fun resolveFirstExecutable(candidates: List<String>, customToolchainDir: String = ""): File? {
         if (candidates.any { it.startsWith("xtensa-") }) {
             BundledToolchain.install(context)?.let { return File(it, "bin/xtensa-esp-elf-g++") }
