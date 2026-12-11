@@ -185,6 +185,29 @@ jobs:
           # esp32s2 is still excluded to save size; remove the exclusion above to support ESP32-S2 boards too.
           du -sh "$JNI" "$ROOT/assets"
 
+      - name: Add the Android SDCC compiler (STM8 extension)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID="$(gh run list --workflow build-sdcc-android-toolchain.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId' || true)"
+          if [ -z "$RUN_ID" ]; then
+            echo "::warning::No successful SDCC toolchain run yet; this APK cannot compile STM8 projects."
+            exit 0
+          fi
+          gh run download "$RUN_ID" -n sdcc-aarch64-linux-android -D /tmp/sdccdl
+          tar -xJf /tmp/sdccdl/ardroid-sdcc-android-arm64.tar.xz -C /tmp/sdccdl
+          T=/tmp/sdccdl/sdcc
+          ROOT="$PWD/app/src/main"
+          JNI="$ROOT/jniLibs/arm64-v8a"
+          mkdir -p "$JNI" "$ROOT/assets"
+          MAP="$ROOT/assets/sdcc-map.txt"
+          : > "$MAP"
+          for t in sdcc sdcpp sdasstm8 sdldstm8; do
+            cp -L "$T/bin/$t" "$JNI/libsdcc_$t.so"; chmod u+w "$JNI/libsdcc_$t.so"
+            echo "bin/$t libsdcc_$t.so" >> "$MAP"
+          done
+          (cd "$T" && zip -qr "$ROOT/assets/sdcc-data.zip" share)
+
       - name: Add the Android AVR compiler (LGT8F328P)
         env:
           GH_TOKEN: ${{ github.token }}
