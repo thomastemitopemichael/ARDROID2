@@ -405,6 +405,9 @@ class ToolchainManager(
     /** Unpacked SDCC root (contains bin/sdcc and share/sdcc), or null when this APK has no bundled SDCC. */
     fun bundledSdccRoot(): File? = BundledToolchain.installSdcc(context)
 
+    /** Unpacked RISC-V root (bin/riscv32-unknown-elf-gcc, lib/gcc, share/ch32fun), or null when the APK has none. */
+    fun bundledRiscvRoot(): File? = BundledToolchain.installRiscv(context)
+
     fun appCacheDir(): File = context.cacheDir
 
     fun resolveFirstExecutable(candidates: List<String>, customToolchainDir: String = ""): File? {
