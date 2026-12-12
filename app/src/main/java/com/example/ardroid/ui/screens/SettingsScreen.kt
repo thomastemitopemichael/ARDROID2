@@ -44,6 +44,7 @@ fun SettingsScreen(
     storageSummary: StorageSummary?,
     onSetDarkTheme: (Boolean) -> Unit,
     onSetEditorFontSize: (Int) -> Unit,
+    onSetUiScale: (Int) -> Unit = {},
     onSetSerialFontSize: (Int) -> Unit,
     onSetTabSize: (Int) -> Unit,
     onSetLineNumbers: (Boolean) -> Unit,
@@ -106,6 +107,18 @@ fun SettingsScreen(
                         tag = "compile_stages_switch",
                     )
                     HorizontalDivider()
+                    // Draft value while dragging: applying every step would re-scale the slider under the finger.
+                    var scaleDraft by remember(settings.uiScalePercent) { mutableStateOf(settings.uiScalePercent.toFloat()) }
+                    Text("App zoom: ${scaleDraft.toInt()}%  (smaller = more room for the editor)", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = scaleDraft,
+                        onValueChange = { scaleDraft = it },
+                        onValueChangeFinished = { onSetUiScale(scaleDraft.toInt()) },
+                        valueRange = IdeSettings.UI_SCALE_MIN.toFloat()..IdeSettings.UI_SCALE_MAX.toFloat(),
+                        steps = (IdeSettings.UI_SCALE_MAX - IdeSettings.UI_SCALE_MIN) / 5 - 1,
+                        modifier = Modifier.testTag("ui_scale_slider"),
+                    )
+                    OutlinedButton(onClick = { scaleDraft = 100f; onSetUiScale(100) }, enabled = settings.uiScalePercent != 100) { Text("Reset zoom to 100%") }
                     Text("Editor Font Size: ${settings.editorFontSizeSp} sp", style = MaterialTheme.typography.bodyMedium)
                     Slider(
                         value = settings.editorFontSizeSp.toFloat(),

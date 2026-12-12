@@ -216,11 +216,14 @@ fun EditorScreen(
 
     // Floating code keyboard
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
-    var hideSystemKeyboard by rememberSaveable { mutableStateOf(false) }
+    // The code keyboard replaces the Android keyboard: it stays hidden while the code keyboard is open.
+    // The keyboard button on the code keyboard can still switch the system keyboard back on.
+    var hideSystemKeyboard by rememberSaveable { mutableStateOf(true) }
     val keyQueue = remember { mutableStateListOf<KeyCommand>() }
     var keySeq by remember { mutableStateOf(0L) }
     val systemKeyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(consoleExpanded, showKeyboard, activeTabPath) { keyQueue.clear() }
+    LaunchedEffect(showKeyboard, hideSystemKeyboard) { if (showKeyboard && hideSystemKeyboard) systemKeyboard?.hide() }
     var showNewFileDialog by remember { mutableStateOf<Boolean?>(null) } // true=dir, false=file
 
     val picoTreeLauncher = rememberLauncherForActivityResult(
