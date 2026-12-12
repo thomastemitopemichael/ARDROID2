@@ -101,6 +101,11 @@ class ProjectManager(
                         |    Serial.printf("Free Heap: %u bytes\n", ESP.getFreeHeap());
                         |}
                     """.trimMargin()
+                    PlatformFamily.CH32V -> """
+                        |// CH32V projects use the "CH32V C (ch32fun)" build system, not Arduino sketches.
+                        |void setup() {}
+                        |void loop() {}
+                    """.trimMargin()
                     PlatformFamily.STM8 -> """
                         |// STM8 projects use the "STM8 C (SDCC)" build system, not Arduino sketches.
                         |void setup() {}
@@ -202,6 +207,38 @@ class ProjectManager(
                     |    }
                     |}
                     """.trimMargin()
+                )
+                "main.c"
+            }
+            ProjectBuildSystem.CH32FUN_C -> {
+                File(projectRoot, "funconfig.h").writeText(
+                    """
+                    |#ifndef _FUNCONFIG_H
+                    |#define _FUNCONFIG_H
+                    |
+                    |#define CH32V003 1
+                    |
+                    |#endif
+                    """.trimMargin() + "\n"
+                )
+                File(projectRoot, "main.c").writeText(
+                    """
+                    |// ARDROID CH32V blink (ch32fun). Target: $boardId
+                    |// Change the pin to match your board's LED.
+                    |#include "ch32fun.h"
+                    |
+                    |int main() {
+                    |    SystemInit();
+                    |    funGpioInitAll();
+                    |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+                    |    while (1) {
+                    |        funDigitalWrite(PD6, FUN_HIGH);
+                    |        Delay_Ms(250);
+                    |        funDigitalWrite(PD6, FUN_LOW);
+                    |        Delay_Ms(250);
+                    |    }
+                    |}
+                    """.trimMargin() + "\n"
                 )
                 "main.c"
             }
