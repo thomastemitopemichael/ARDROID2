@@ -634,7 +634,32 @@ class BoardRepository(
         isDefinitionInstalled = true,
     )
 
+    private fun ch32vBoard(mcu: String, label: String, flashKb: Int, ramKb: Int) = BoardSpec(
+        id = "ch32v:ch32fun:$mcu",
+        name = "$label (ch32fun)",
+        family = PlatformFamily.CH32V,
+        packageId = "ch32v:ch32fun",
+        architecture = "riscv",
+        mcu = mcu,
+        cpuFreqMhz = 48,
+        cores = 1,
+        flashKb = flashKb,
+        ramKb = ramKb,
+        usbSupport = "WCH-LinkE (1 wire SDI)",
+        uploadProtocol = "minichlink",
+        uploadSpeed = 0,
+        buildBoard = mcu.uppercase(),
+        buildCore = "",
+        buildVariant = "",
+        supportedUploadMethods = listOf("WCH-LinkE (minichlink, not supported yet)"),
+        vendorIds = listOf(0x1A86),
+        isDefinitionInstalled = true,
+    )
+
     private fun baselineBoardCatalog(): List<BoardSpec> = listOf(
+        ch32vBoard("ch32v003f4p6", "CH32V003F4P6 (TSSOP20)", 16, 2),
+        ch32vBoard("ch32v003a4m6", "CH32V003A4M6 (SOP16)", 16, 2),
+        ch32vBoard("ch32v003j4m6", "CH32V003J4M6 (SOP8)", 16, 2),
         stm8Board("stm8s003f3", "STM8S003F3", 8, 1),
         stm8Board("stm8s103f3", "STM8S103F3", 8, 1),
         stm8Board("stm8s105k4", "STM8S105K4", 16, 2),
