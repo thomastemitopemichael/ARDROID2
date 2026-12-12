@@ -23,6 +23,7 @@ data class Extension(
 /** The optional features of the app. The AVR, ESP32 and Pico support is built in; STM8 is an extension. */
 object ExtensionRegistry {
     const val STM8_ID = "stm8"
+    const val CH32V_ID = "ch32v"
     const val FRAMEWORK_TEST_ID = "framework-test"
 
     val all: List<Extension> = listOf(
@@ -38,6 +39,20 @@ object ExtensionRegistry {
             ),
             screens = listOf(ExtensionScreen("$STM8_ID/tools", "STM8 tools")),
             families = setOf(PlatformFamily.STM8),
+            enabledByDefault = true,
+        ),
+        Extension(
+            id = CH32V_ID,
+            name = "CH32V (RISC-V + ch32fun)",
+            version = "0.1",
+            description = "Compile C for WCH CH32V003 boards with a bundled RISC-V GCC (rv32ec) and the ch32fun library. Compile only for now: uploading needs a WCH-LinkE, which is not supported yet.",
+            features = listOf(
+                ExtensionFeature("CH32V003 boards"),
+                ExtensionFeature("RISC-V GCC (rv32ec) + ch32fun"),
+                ExtensionFeature("Build to .hex and .bin"),
+            ),
+            screens = emptyList(),
+            families = setOf(PlatformFamily.CH32V),
             enabledByDefault = true,
         ),
         Extension(
