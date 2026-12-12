@@ -12,6 +12,7 @@ add_library(ardroid_native SHARED
     elf_inspector.cpp
     code_lexer.cpp
     process_runner.cpp
+    spawn_fd.cpp
 )
 
 target_include_directories(ardroid_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
