@@ -37,6 +37,18 @@ class SwimSim(
     var lastStatus = 0
     var releasedCpu = false
     var cr2 = 0
+    var cpuRunning = false
+    var steps = 0
+    fun pc() = ((mem[0x7F01].toInt() and 0xFF) shl 16) or ((mem[0x7F02].toInt() and 0xFF) shl 8) or (mem[0x7F03].toInt() and 0xFF)
+    fun setPc(v: Int) { mem[0x7F01] = (v shr 16).toByte(); mem[0x7F02] = (v shr 8).toByte(); mem[0x7F03] = v.toByte() }
+    fun bpAddr(slot: Int): Int { val b = if (slot == 0) 0x7F90 else 0x7F93
+        return ((mem[b].toInt() and 0xFF) shl 16) or ((mem[b + 1].toInt() and 0xFF) shl 8) or (mem[b + 2].toInt() and 0xFF) }
+    /** Test hook: the running program reaches the breakpoint in [slot]. */
+    fun hitBreakpoint(slot: Int) {
+        check(cpuRunning); cpuRunning = false
+        setPc(bpAddr(slot)); mem[0x7F99] = (mem[0x7F99].toInt() or 0x08).toByte()
+        mem[0x7F98] = (mem[0x7F98].toInt() or (if (slot == 0) 0x02 else 0x04)).toByte()
+    }
     var speedSwitches = 0
 
     private fun q(vararg b: Int) = b.forEach { inQ.addLast(it.toByte()) }
@@ -59,7 +71,18 @@ class SwimSim(
                 if (dul && cr2 == 0x80) { mem[addr] = v.toByte(); eop = true; optionWrites.add(addr) }
                 return
             }
-            0x7F99 -> { mem[addr] = v.toByte(); if ((v and 0x08) == 0) releasedCpu = true; return }
+            0x7F99 -> {
+                if ((v and 0x08) == 0) {
+                    releasedCpu = true
+                    if ((mem[0x7F98].toInt() and 0x40) != 0) {            // single-step: run one instruction, stall again
+                        setPc(pc() + 1); mem[0x7F98] = (mem[0x7F98].toInt() or 0x20).toByte()
+                        mem[addr] = (v or 0x08).toByte(); steps++
+                        return
+                    }
+                    cpuRunning = true
+                }
+                mem[addr] = v.toByte(); return
+            }
         }
         mem[addr] = v.toByte()
     }
