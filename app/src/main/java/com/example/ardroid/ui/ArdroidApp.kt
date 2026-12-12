@@ -66,6 +66,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ardroid.extensions.ExtensionRegistry
 import com.example.ardroid.ui.screens.BoardsScreen
 import com.example.ardroid.ui.screens.EditorScreen
+import com.example.ardroid.ui.screens.Stm8DebugScreen
 import com.example.ardroid.ui.screens.Stm8ToolsScreen
 import com.example.ardroid.ui.screens.ExtensionsScreen
 import com.example.ardroid.ui.screens.LibrariesScreen
@@ -86,6 +87,7 @@ import kotlinx.serialization.Serializable
 @Serializable object SettingsRoute
 @Serializable object ExtensionsRoute
 @Serializable object Stm8ToolsRoute
+@Serializable object Stm8DebugRoute
 
 private data class NavItemSpec(
     val route: Any,
@@ -498,10 +500,14 @@ fun ArdroidApp(
                                         onSetEnabled = viewModel::setExtensionEnabled,
                                         onRunTest = viewModel::runExtensionTest,
                                         onOpenStm8Tools = { navigateTo(Stm8ToolsRoute) },
+                                        onOpenStm8Debugger = { navigateTo(Stm8DebugRoute) },
                                     )
                                 }
                                 composable<Stm8ToolsRoute> {
                                     Stm8ToolsScreen(controller = viewModel.stm8Tools)
+                                }
+                                composable<Stm8DebugRoute> {
+                                    Stm8DebugScreen(controller = viewModel.stm8Debug)
                                 }
                                 composable<SettingsRoute> {
                                     SettingsScreen(

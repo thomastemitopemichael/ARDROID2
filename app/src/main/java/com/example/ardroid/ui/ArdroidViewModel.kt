@@ -170,6 +170,12 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         Stm8BuildInfo(device, proj?.name ?: "", hex, hex?.let { it.substringBeforeLast('.') + ".map" })
     }
 
+    /** STM8 debugger (halt, run, step, registers, memory, two hardware breakpoints). */
+    val stm8Debug = Stm8DebugController(viewModelScope, usbManager) {
+        val hex = _lastBuildResult.value?.takeIf { it.success }?.artifacts?.firstOrNull { it.format.equals("IHEX", ignoreCase = true) }?.absolutePath
+        hex?.let { it.substringBeforeLast('.') + ".map" }
+    }
+
     fun setExtensionEnabled(id: String, enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setExtensionEnabled(id, enabled) }
     }
