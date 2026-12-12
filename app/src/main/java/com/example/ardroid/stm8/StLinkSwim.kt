@@ -105,13 +105,28 @@ class StLinkSwim(private val usb: StLinkConnection, private val log: (String) ->
 
     // ---- session ----
 
-    /** Brings the ST-Link into SWIM mode and the target into SWIM debug mode. */
-    fun open() {
+    /**
+     * Brings the ST-Link into SWIM mode and the target into SWIM debug mode.
+     * [fast] = switch SWIM to high speed (default). Some ST-Link clones drop the link right after the switch; the
+     * uploader then retries with fast = false.
+     */
+    fun open(fast: Boolean = true) {
+        // Bytes left over from an aborted exchange would be read as the reply to our first command.
+        usb.drain()
         val ver = getVersion()
         log("ST-Link ${ver.label} (USB %04X:%04X)".format(ver.vid, ver.pid))
         if (ver.swim == 0) throw IOException("This ST-Link firmware has no SWIM support (${ver.label}). Update it or use a V2 with SWIM.")
         var mode = getMode()
         log("Mode before: $mode")
+        if (mode == MODE_SWIM) {
+            // A previous session (or a failed attempt) left SWIM open and in an unknown state. Leave it cleanly and
+            // start from scratch: this is what pressing Upload a second time used to do by accident.
+            runCatching { usb.sendCommand(swimCmd(SWIM_EXIT), 500) }
+            Thread.sleep(30)
+            usb.drain()
+            mode = getMode()
+            log("Mode after leaving the old SWIM session: $mode")
+        }
         if (mode == MODE_DEBUG) {
             usb.sendCommand(byteArrayOf(DEBUG.toByte(), DEBUG_EXIT.toByte()))
         } else if (mode == MODE_DFU || mode == MODE_BOOTLOADER || mode == MODE_MASS) {
@@ -140,7 +155,12 @@ class StLinkSwim(private val usb: StLinkConnection, private val log: (String) ->
         writeByte(Stm8Device.SWIM_CSR, 0xA1)
         usb.sendCommand(swimCmd(SWIM_DEASSERT_RESET))
         Thread.sleep(2)
-        highSpeed()
+        if (fast) {
+            highSpeed()
+        } else {
+            usb.sendCommand(swimCmd(SWIM_SPEED, 0x00))
+            log("SWIM low speed (safe mode)")
+        }
         log("SWIM session ready")
     }
 
@@ -169,8 +189,28 @@ class StLinkSwim(private val usb: StLinkConnection, private val log: (String) ->
     }
 
     fun close() {
-        runCatching { usb.sendCommand(swimCmd(SWIM_EXIT)) }
+        runCatching { usb.sendCommand(swimCmd(SWIM_EXIT), 500) }
     }
+
+    /**
+     * Best-effort cleanup after a failed or finished session: let the CPU run again, release the reset line and leave
+     * SWIM. Uses short timeouts and no status polling so a dead link cannot hang the app, and never throws.
+     * Without it a failed upload left the chip stalled or held in reset and the ST-Link in SWIM mode.
+     */
+    fun release() {
+        val t = 500
+        runCatching { usb.sendCommand(rawWriteCmd(Stm8Device.DM_CSR2, 0x00), t) }     // clear the CPU stall bit
+        runCatching { usb.sendCommand(swimCmd(SWIM_GEN_RST), t) }
+        runCatching { usb.sendCommand(swimCmd(SWIM_DEASSERT_RESET), t) }
+        Thread.sleep(5)
+        runCatching { usb.drain() }
+        runCatching { usb.sendCommand(swimCmd(SWIM_EXIT), t) }
+    }
+
+    private fun rawWriteCmd(address: Int, value: Int): ByteArray = swimCmd(
+        SWIM_WRITEMEM, 0x00, 0x01, 0x00,
+        (address shr 16) and 0xFF, (address shr 8) and 0xFF, address and 0xFF, value and 0xFF,
+    )
 
     // ---- memory access ----
 
