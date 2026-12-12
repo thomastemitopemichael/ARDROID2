@@ -91,6 +91,9 @@ class CompilerEngine(
             if (board.family == PlatformFamily.STM8 || buildSystem == ProjectBuildSystem.SDCC_C) {
                 return@withContext compileStm8(project, board, buildSystem, projectRoot, buildOutDir, startMs, console, ::emit)
             }
+            if (board.family == PlatformFamily.CH32V || buildSystem == ProjectBuildSystem.CH32FUN_C) {
+                return@withContext compileCh32v(project, board, buildSystem, projectRoot, buildOutDir, startMs, console, ::emit)
+            }
 
             // Step 1: Collect source files
             // Skip VCS/IDE/test folders so imported repositories don't pull in unrelated sources.
@@ -231,6 +234,7 @@ class CompilerEngine(
                     if (buildSystem == ProjectBuildSystem.PICO_SDK_CMAKE) listOf("cmake") else listOf("arm-none-eabi-g++")
                 }
                 PlatformFamily.STM8 -> listOf("sdcc") // handled earlier by compileStm8; kept for exhaustiveness
+                PlatformFamily.CH32V -> listOf("riscv32-unknown-elf-gcc") // handled earlier by compileCh32v
             }
             val requiredCompilerBin = compilerCandidates.first()
 
@@ -787,6 +791,37 @@ class CompilerEngine(
             project, board, buildSystem, outcome.success, outcome.exitCode, startMs, console.toString(),
             outcome.diagnostics, outcome.artifacts, null, outcome.failureCategory,
             verifiedToolchainId = if (outcome.success) "stm8:sdcc" else null,
+            verifiedCompilationSummary = if (outcome.success) outcome.summary else null,
+        )
+    }
+
+    private suspend fun compileCh32v(
+        project: ProjectEntity,
+        board: BoardSpec,
+        buildSystem: ProjectBuildSystem,
+        projectRoot: File,
+        buildOutDir: File,
+        startMs: Long,
+        console: StringBuilder,
+        emit: (String) -> Unit,
+    ): BuildResult {
+        val root = toolchainManager.bundledRiscvRoot()
+        if (root == null) {
+            emit("[ERROR] This APK has no RISC-V compiler. Run the 'Build RISC-V (CH32V) Android toolchain' workflow, then rebuild the APK.")
+            return recordAndReturn(
+                project, board, buildSystem, false, 127, startMs, console.toString(),
+                emptyList(), emptyList(), null, "MISSING_TOOLCHAIN",
+            )
+        }
+        emit("[TOOLCHAIN] Bundled RISC-V GCC at ${root.absolutePath}")
+        val flags = project.customBuildFlags.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val outcome = Ch32vBuilder(root, File(toolchainManager.appCacheDir(), "riscv-tmp"))
+            .build(project.name, projectRoot, buildOutDir, board, flags, emit)
+        if (outcome.success) emit("=== Build Succeeded (${System.currentTimeMillis() - startMs} ms) ===")
+        return recordAndReturn(
+            project, board, buildSystem, outcome.success, outcome.exitCode, startMs, console.toString(),
+            outcome.diagnostics, outcome.artifacts, null, outcome.failureCategory,
+            verifiedToolchainId = if (outcome.success) "ch32v:riscv-gcc" else null,
             verifiedCompilationSummary = if (outcome.success) outcome.summary else null,
         )
     }
