@@ -135,7 +135,9 @@ jobs:
             "$NDK_BIN/llvm-readelf" -h "$f" | grep -q "Machine:.*AArch64" || { echo "::error::$f is not AArch64"; exit 1; }
           done
           test -f $T/libexec/gcc/$TARGET/$GCC_V/liblto_plugin.so
-          test -d $T/lib/gcc/$TARGET/$GCC_V/rv32ec_zicsr/ilp32e || { echo "::error::rv32ec libgcc missing"; find $T/lib/gcc -maxdepth 4 -type d; exit 1; }
+          # rv32ec_zicsr/ilp32e is the default multilib, so its libgcc.a sits in the base directory (no subfolder).
+          test -f $T/lib/gcc/$TARGET/$GCC_V/libgcc.a || { echo "::error::rv32ec (default) libgcc missing"; find $T/lib/gcc -maxdepth 4; exit 1; }
+          test -f $T/lib/gcc/$TARGET/$GCC_V/rv32imac_zicsr/ilp32/libgcc.a || { echo "::error::rv32imac libgcc missing"; find $T/lib/gcc -maxdepth 4; exit 1; }
           mkdir -p $T/share && cp -a /tmp/ch32pkg/share/ch32fun $T/share/
           tar -cJf /tmp/ardroid-riscv-gcc-android-arm64.tar.xz -C /tmp riscv-toolchain
           ls -l /tmp/ardroid-riscv-gcc-android-arm64.tar.xz
