@@ -333,6 +333,15 @@ jobs:
           echo "::error::Gradle assembleDebug failed. See last 80 lines in job summary."
           tail -n 80 build.log || true
 
+      - name: Check APK archive integrity
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          unzip -tq "$APK"
+          echo "APK size: $(stat -c %s "$APK") bytes"
+          sha256sum "$APK"
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/lib(sdcc|xt|avr)_' || true
+          unzip -l "$APK" | grep -q 'lib/arm64-v8a/libsdcc_cc1.so' || { echo "::error::libsdcc_cc1.so missing from APK"; exit 1; }
+
       - name: Upload Debug APK Artifact
         if: success()
         uses: actions/upload-artifact@v6
