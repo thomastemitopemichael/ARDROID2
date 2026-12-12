@@ -1,0 +1,141 @@
+name: Build minichlink (Android ARM64)
+
+# minichlink is ch32fun's programmer. This builds it for Android with a static libusb and a small shim that makes
+# libusb use the USB file descriptor the app passes in (MINICHLINK_USB_FD), because apps cannot open /dev/bus/usb.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ch32fun_ref:
+        description: "ch32fun git ref (branch, tag or commit)"
+        default: "master"
+
+jobs:
+  build-minichlink:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LIBUSB_V: "1.0.27"
+      API: "24"
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential git curl bzip2 libusb-1.0-0-dev libudev-dev pkg-config
+
+      - name: Get ch32fun and build minichlink on this PC (shows its options and the build command)
+        run: |
+          git clone https://github.com/cnlohr/ch32fun /tmp/ch32fun
+          cd /tmp/ch32fun
+          git checkout "${{ github.event.inputs.ch32fun_ref || 'master' }}"
+          echo "ch32fun commit: $(git rev-parse HEAD)" | tee /tmp/ch32fun-commit.txt
+          ls minichlink | tee /tmp/minichlink-files.txt
+          make -C minichlink -B -n minichlink 2>&1 | tee /tmp/minichlink-build-cmd.txt || true
+          make -C minichlink 2>&1 | tail -20 || true
+          # The usage text documents the exact flags the app uses (-w, -r, -E, -b, -T ...).
+          ./minichlink/minichlink -h > /tmp/minichlink-usage.txt 2>&1 || true
+          ./minichlink/minichlink 2>&1 | head -80 >> /tmp/minichlink-usage.txt || true
+          cat /tmp/minichlink-usage.txt
+
+      - name: Build libusb for Android
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724" >/dev/null
+          N="$SDK_DIR/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "N=$N" >> "$GITHUB_ENV"
+          curl -fSL https://github.com/libusb/libusb/releases/download/v$LIBUSB_V/libusb-$LIBUSB_V.tar.bz2 | tar -xj -C /tmp
+          mkdir -p /tmp/libusb-build && cd /tmp/libusb-build
+          CC="$N/aarch64-linux-android$API-clang" AR="$N/llvm-ar" RANLIB="$N/llvm-ranlib" \
+          /tmp/libusb-$LIBUSB_V/configure --host=aarch64-linux-android --prefix=/tmp/libusb-android \
+            --disable-udev --enable-static --disable-shared --with-pic
+          make -j$(nproc) && make install
+          ls /tmp/libusb-android/lib /tmp/libusb-android/include/libusb-1.0
+
+      - name: Write the Android USB shim
+        run: |
+          cat > /tmp/android_usb_shim.c <<'EOF'
+          /* Makes minichlink's libusb calls use the USB file descriptor in MINICHLINK_USB_FD (linked with -Wl,--wrap=...). */
+          #include <libusb.h>
+          #include <stdint.h>
+          #include <stdlib.h>
+          static libusb_device_handle *g_h;
+          static libusb_device *g_dev;
+          int __real_libusb_init(libusb_context **ctx);
+          int __wrap_libusb_init(libusb_context **ctx) {
+          #ifdef LIBUSB_OPTION_NO_DEVICE_DISCOVERY
+            libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
+          #else
+            libusb_set_option(NULL, LIBUSB_OPTION_WEAK_AUTHORITY);
+          #endif
+            return __real_libusb_init(ctx);
+          }
+          static int ensure(libusb_context *ctx) {
+            if (g_h) return 0;
+            const char *s = getenv("MINICHLINK_USB_FD");
+            if (!s) return LIBUSB_ERROR_NO_DEVICE;
+            int r = libusb_wrap_sys_device(ctx, (intptr_t)atoi(s), &g_h);
+            if (r < 0) { g_h = NULL; return r; }
+            g_dev = libusb_get_device(g_h);
+            return 0;
+          }
+          ssize_t __wrap_libusb_get_device_list(libusb_context *ctx, libusb_device ***list) {
+            libusb_device **l = calloc(2, sizeof(*l));
+            if (ensure(ctx) == 0) { l[0] = g_dev; *list = l; return 1; }
+            *list = l; return 0;
+          }
+          void __wrap_libusb_free_device_list(libusb_device **l, int unref) { (void)unref; free(l); }
+          int __wrap_libusb_open(libusb_device *dev, libusb_device_handle **h) {
+            if (g_h && dev == g_dev) { *h = g_h; return 0; }
+            return LIBUSB_ERROR_NO_DEVICE;
+          }
+          libusb_device_handle *__wrap_libusb_open_device_with_vid_pid(libusb_context *ctx, uint16_t v, uint16_t p) {
+            (void)v; (void)p;
+            return ensure(ctx) == 0 ? g_h : NULL;
+          }
+          EOF
+          sed -i 's/^          //' /tmp/android_usb_shim.c
+
+      - name: Cross-compile minichlink
+        run: |
+          cd /tmp/ch32fun/minichlink
+          CLANG="$N/aarch64-linux-android$API-clang"
+          # Reuse the source list from the PC build command: swap the compiler, drop udev, use the static libusb.
+          CMD="$(grep -E '(^|[[:space:]])(gcc|cc|clang)[[:space:]]' /tmp/minichlink-build-cmd.txt | grep -E ' -o minichlink' | tail -n 1 || true)"
+          if [ -z "$CMD" ]; then
+            echo "::error::Could not find the minichlink compile command. Build command log:"; cat /tmp/minichlink-build-cmd.txt; exit 1
+          fi
+          echo "PC command: $CMD"
+          CMD="$(echo "$CMD" | sed -E 's/(^|[[:space:]])(gcc|cc|clang)[[:space:]]/\1__CC__ /; s/-ludev//g; s/-lusb-1\.0//g; s/-lpthread//g; s/-lm( |$)/ /g')"
+          CMD="${CMD//__CC__/$CLANG}"
+          CMD="${CMD//-o minichlink/-o /tmp/libminichlink.so}"
+          eval "$CMD" /tmp/android_usb_shim.c -I/tmp/libusb-android/include/libusb-1.0 -fPIE -pie -O2 \
+            -Wl,--wrap=libusb_init -Wl,--wrap=libusb_get_device_list -Wl,--wrap=libusb_free_device_list \
+            -Wl,--wrap=libusb_open -Wl,--wrap=libusb_open_device_with_vid_pid \
+            /tmp/libusb-android/lib/libusb-1.0.a -llog -lm -Wl,-z,max-page-size=16384 2>&1 | tee /tmp/minichlink-android-build.log
+          test -f /tmp/libminichlink.so
+
+      - name: Verify
+        run: |
+          "$N/llvm-readelf" -h -l /tmp/libminichlink.so | tee /tmp/check.txt
+          grep -q "Machine:.*AArch64" /tmp/check.txt
+          grep -q "/system/bin/linker64" /tmp/check.txt
+          "$N/llvm-readelf" -d /tmp/libminichlink.so | grep NEEDED
+          "$N/llvm-nm" -D /tmp/libminichlink.so | grep -c libusb || true
+          "$N/llvm-strip" -o /tmp/libminichlink-stripped.so /tmp/libminichlink.so
+          ls -l /tmp/libminichlink-stripped.so
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: minichlink-aarch64-linux-android
+          path: /tmp/libminichlink-stripped.so
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: minichlink-logs
+          path: |
+            /tmp/minichlink-usage.txt
+            /tmp/minichlink-build-cmd.txt
+            /tmp/minichlink-android-build.log
+            /tmp/minichlink-files.txt
+            /tmp/ch32fun-commit.txt
