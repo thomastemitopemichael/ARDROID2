@@ -1,5 +1,6 @@
 package com.example.ardroid.ui
 
+import com.example.ardroid.stm8.Stm8Device
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -159,6 +160,15 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
     val extensionTestOutput: StateFlow<String> = _extensionTestOutput.asStateFlow()
     private val _extensionTestRunning = MutableStateFlow(false)
     val extensionTestRunning: StateFlow<Boolean> = _extensionTestRunning.asStateFlow()
+
+    /** STM8 hex / memory tools; reads the open project's last build (hex and the .map next to it). */
+    val stm8Tools = Stm8ToolsController(application, viewModelScope, usbManager) {
+        val proj = _activeProject.value
+        val board = proj?.let { boardRepo.getBoardById(it.targetBoardId) }
+        val hex = _lastBuildResult.value?.takeIf { it.success }?.artifacts?.firstOrNull { it.format.equals("IHEX", ignoreCase = true) }?.absolutePath
+        val device = board?.takeIf { it.family == PlatformFamily.STM8 }?.let { Stm8Device.forMcu(it.mcu) }
+        Stm8BuildInfo(device, proj?.name ?: "", hex, hex?.let { it.substringBeforeLast('.') + ".map" })
+    }
 
     fun setExtensionEnabled(id: String, enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setExtensionEnabled(id, enabled) }
