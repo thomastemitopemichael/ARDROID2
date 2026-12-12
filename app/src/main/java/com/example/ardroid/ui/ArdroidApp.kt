@@ -42,7 +42,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -187,6 +190,11 @@ fun ArdroidApp(
     }
     val activeBoardArch = boards.firstOrNull { it.id == activeProject?.targetBoardId }?.architecture ?: "avr"
 
+    val baseDensity = LocalDensity.current
+    val zoomedDensity = remember(baseDensity, settings.uiScalePercent) {
+        Density(baseDensity.density * settings.uiScalePercent / 100f, baseDensity.fontScale)
+    }
+    CompositionLocalProvider(LocalDensity provides zoomedDensity) {
     ArdroidTheme(darkTheme = settings.darkTheme) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
@@ -515,6 +523,7 @@ fun ArdroidApp(
                                         storageSummary = storageSummary,
                                         onSetDarkTheme = { v -> scope.launch { viewModel.settingsRepo.setDarkTheme(v) } },
                                         onSetEditorFontSize = { v -> scope.launch { viewModel.settingsRepo.setEditorFontSize(v) } },
+                                        onSetUiScale = { v -> scope.launch { viewModel.settingsRepo.setUiScalePercent(v) } },
                                         onSetSerialFontSize = { v -> scope.launch { viewModel.settingsRepo.setSerialFontSize(v) } },
                                         onSetTabSize = { v -> scope.launch { viewModel.settingsRepo.setTabSize(v) } },
                                         onSetLineNumbers = { v -> scope.launch { viewModel.settingsRepo.setShowLineNumbers(v) } },
@@ -539,4 +548,5 @@ fun ArdroidApp(
             }
         }
     }
+    } // CompositionLocalProvider (UI zoom)
 }
