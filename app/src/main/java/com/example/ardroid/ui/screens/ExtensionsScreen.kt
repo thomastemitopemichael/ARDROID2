@@ -13,6 +13,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,6 +34,7 @@ fun ExtensionsScreen(
     onSetEnabled: (String, Boolean) -> Unit,
     onRunTest: (ExtensionTestKind) -> Unit,
     onOpenStm8Tools: () -> Unit = {},
+    onOpenStm8Debugger: () -> Unit = {},
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("extensions_screen"),
@@ -77,6 +79,7 @@ fun ExtensionsScreen(
                                         Button(onClick = { onRunTest(ExtensionTestKind.SDCC) }, enabled = !testRunning) { Text("Test SDCC") }
                                         Button(onClick = { onRunTest(ExtensionTestKind.ST_LINK) }, enabled = !testRunning) { Text("Test ST-Link") }
                                         Button(onClick = onOpenStm8Tools, modifier = Modifier.testTag("open_stm8_tools")) { Text("Hex and memory tools") }
+                                        OutlinedButton(onClick = onOpenStm8Debugger, modifier = Modifier.testTag("open_stm8_debugger")) { Text("Debugger") }
                                     }
                             }
                         }
