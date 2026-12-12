@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -28,6 +30,9 @@ class BoardRepository(
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    /** Serialises every reload/install/remove so concurrent callers cannot interleave and publish half-built lists. */
+    private val stateLock = Mutex()
 
     val installedPackagesFlow: Flow<List<InstalledPackageEntity>> = installedPackageDao.observeAll()
 
@@ -57,7 +62,27 @@ class BoardRepository(
     }
 
     suspend fun loadCachedIndexesAndInstalledBoards() = withContext(Dispatchers.IO) {
-        val installedList = installedPackageDao.getAll()
+        stateLock.withLock { reloadLocked() }
+    }
+
+    /** True when the install folder still holds a usable package (not deleted, not a half-extracted leftover). */
+    private fun isInstallIntact(entity: InstalledPackageEntity): Boolean {
+        val dir = File(entity.installPath)
+        if (!dir.isDirectory) return false
+        return dir.walkTopDown().maxDepth(4)
+            .onEnter { it == dir || it.name !in BOARDS_TXT_SKIP_DIRS }
+            .any { it.isFile && (it.name == "boards.txt" || it.name == "platform.txt") }
+    }
+
+    private suspend fun reloadLocked() {
+        val allRows = installedPackageDao.getAll()
+        // Self-heal: a row whose files are gone (interrupted install, storage cleaned) would show as installed
+        // but contribute no boards. Drop it so the package shows as not installed and can be installed again.
+        val installedList = allRows.filter { row ->
+            val ok = isInstallIntact(row)
+            if (!ok) runCatching { installedPackageDao.deleteById(row.packageId) }
+            ok
+        }
         val installedById = installedList.associateBy { it.packageId }
 
         val aggregatedPackages = linkedMapOf<String, BoardPackageInfo>()
@@ -70,6 +95,27 @@ class BoardRepository(
                 val parsed = PackageIndexParser.parse(cacheFile.readText(), cacheFile.name)
                 parsed.packages.forEach { pkg -> aggregatedPackages[pkg.packageId] = pkg }
                 parsed.tools.forEach { t -> aggregatedTools[t.id] = t }
+            }
+        }
+
+        // An installed package must stay listed even when its index file is not cached (first start offline,
+        // index download failed, cache cleared). Previously it vanished from the Boards screen until a refresh.
+        for (row in installedList) {
+            if (row.packageId !in aggregatedPackages) {
+                aggregatedPackages[row.packageId] = BoardPackageInfo(
+                    packageId = row.packageId,
+                    maintainer = row.maintainer,
+                    name = row.name,
+                    architecture = row.architecture,
+                    version = row.version,
+                    description = "Installed package (package index not cached; refresh the index to check for updates).",
+                    indexUrl = "",
+                    archiveUrl = "",
+                    archiveSizeBytes = 0L,
+                    sha256 = row.sha256,
+                    requiredTools = emptyList(),
+                    supportedBoardNames = emptyList(),
+                )
             }
         }
 
@@ -104,24 +150,30 @@ class BoardRepository(
             val pkgDir = File(inst.installPath)
             // boards.txt sits at (or just below) the package root. Do not walk whole cores (the ESP32 core has tens of
             // thousands of files): limit depth and skip the big data folders so the board list is ready quickly.
-            val boardsTxtFiles = pkgDir.walkTopDown()
-                .maxDepth(4)
-                .onEnter { it == pkgDir || it.name !in BOARDS_TXT_SKIP_DIRS }
-                .filter { it.isFile && it.name == "boards.txt" }
-                .toList()
+            val boardsTxtFiles = runCatching {
+                pkgDir.walkTopDown()
+                    .maxDepth(4)
+                    .onEnter { it == pkgDir || it.name !in BOARDS_TXT_SKIP_DIRS }
+                    .filter { it.isFile && it.name == "boards.txt" }
+                    .toList()
+            }.getOrDefault(emptyList())
             for (bt in boardsTxtFiles) {
                 val family = when (inst.architecture) {
                     "esp32" -> PlatformFamily.ESP32
                     "rp2040" -> PlatformFamily.RP_PICO
                     else -> PlatformFamily.ARDUINO_AVR
                 }
-                val parsedBoards = BoardsTxtParser.parseBoardsFromTxt(
-                    boardsTxtContent = bt.readText(),
-                    packageId = inst.packageId,
-                    family = family,
-                    architecture = inst.architecture,
-                    isDefinitionInstalled = true,
-                )
+                // One unreadable or odd boards.txt must not abort the whole rebuild (it used to leave the list at
+                // the baseline catalog, so the LGT8F boards were missing until a reinstall).
+                val parsedBoards = runCatching {
+                    BoardsTxtParser.parseBoardsFromTxt(
+                        boardsTxtContent = bt.readText(),
+                        packageId = inst.packageId,
+                        family = family,
+                        architecture = inst.architecture,
+                        isDefinitionInstalled = true,
+                    )
+                }.getOrDefault(emptyList())
                 parsedBoards.forEach { b -> boardsMap[b.id] = b }
             }
             // Publish after each package so installed boards (e.g. LGT8F328) show up as soon as they are parsed.
@@ -229,10 +281,25 @@ class BoardRepository(
             }
 
             onProgress(0.75f, "Extracting core files...")
-            destDir.deleteRecursively()
-            destDir.mkdirs()
-            extractArchive(archiveFile, destDir)
+            // Extract beside the final folder and swap in only when complete. The old code wiped the working
+            // install first, so an interrupted extract left a broken package that still looked installed.
+            val stagingDir = File(storage.packagesDir, "$safeDirName.installing")
+            stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+            extractArchive(archiveFile, stagingDir)
             archiveFile.delete()
+            val hasDefinition = stagingDir.walkTopDown().maxDepth(4)
+                .onEnter { it == stagingDir || it.name !in BOARDS_TXT_SKIP_DIRS }
+                .any { it.isFile && (it.name == "boards.txt" || it.name == "platform.txt") }
+            if (!hasDefinition) {
+                stagingDir.deleteRecursively()
+                return@withContext Result.failure(IllegalStateException("Downloaded archive for ${pkg.name} has no boards.txt/platform.txt (corrupt or incomplete). Try again."))
+            }
+            destDir.deleteRecursively()
+            if (!stagingDir.renameTo(destDir)) {
+                stagingDir.copyRecursively(destDir, overwrite = true)
+                stagingDir.deleteRecursively()
+            }
 
             // For esp32:esp32, install precompiled chip SDK libs (e.g. esp32s3-libs, esp32-libs)
             if (pkg.architecture.equals("esp32", ignoreCase = true)) {
@@ -268,8 +335,10 @@ class BoardRepository(
                 sizeBytes = sizeOnDisk,
                 sha256 = pkg.sha256,
             )
-            installedPackageDao.upsert(entity)
-            loadCachedIndexesAndInstalledBoards()
+            stateLock.withLock {
+                installedPackageDao.upsert(entity)
+                reloadLocked()
+            }
             onProgress(1.0f, "Installed ${pkg.name} v${entity.version}")
             Result.success(entity)
         } catch (t: Throwable) {
@@ -288,9 +357,11 @@ class BoardRepository(
 
     suspend fun removePackage(packageId: String) = withContext(Dispatchers.IO) {
         val safeDirName = packageId.replace(":", "_")
-        File(storage.packagesDir, safeDirName).deleteRecursively()
-        installedPackageDao.deleteById(packageId)
-        loadCachedIndexesAndInstalledBoards()
+        stateLock.withLock {
+            File(storage.packagesDir, safeDirName).deleteRecursively()
+            installedPackageDao.deleteById(packageId)
+            reloadLocked()
+        }
     }
 
     fun getBoardById(boardId: String): BoardSpec? = _boards.value.firstOrNull { it.id == boardId }
