@@ -1,0 +1,155 @@
+name: Build RISC-V (CH32V) Android Toolchain
+
+# Builds a RISC-V GCC (rv32ec, bare metal, C only) that runs on Android arm64, and packages it together with the
+# ch32fun library and a linker script for the CH32V003. The APK workflow picks the artifact up.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ch32fun_ref:
+        description: "ch32fun git ref (branch, tag or commit)"
+        default: "master"
+
+jobs:
+  build-riscv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GCC_V: "14.2.0"
+      BINUTILS_V: "2.43.1"
+      API: "24"
+      TARGET: riscv32-unknown-elf
+      # rv32ec_zicsr/ilp32e is the CH32V003; rv32imac_zicsr/ilp32 covers the bigger CH32V20x/30x parts later.
+      MULTILIB: "rv32ec_zicsr-ilp32e--;rv32imac_zicsr-ilp32--"
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex texinfo curl xz-utils bzip2 \
+            git python3 zip gcc-riscv64-unknown-elf
+
+      - name: Get ch32fun and make the linker script (fast check, before the long build)
+        run: |
+          git clone https://github.com/cnlohr/ch32fun /tmp/ch32fun
+          cd /tmp/ch32fun
+          git checkout "${{ github.event.inputs.ch32fun_ref || 'master' }}"
+          echo "ch32fun commit: $(git rev-parse HEAD)" | tee /tmp/ch32fun-commit.txt
+          # Let ch32fun's own build run once with the Ubuntu compiler. This proves the library builds and makes it
+          # generate the linker script, so the app never needs Python.
+          touch /tmp/stamp
+          ( cd examples/blink && make PREFIX=riscv64-unknown-elf TARGET_MCU=CH32V003 build V=1 ) 2>&1 | tee /tmp/ch32fun-make.log || true
+          find /tmp/ch32fun -name '*.ld' -newer /tmp/stamp | tee /tmp/generated-ld.txt
+          LD="$(head -n 1 /tmp/generated-ld.txt || true)"
+          if [ -z "$LD" ]; then LD="$(find /tmp/ch32fun/ch32fun -name '*.ld' | head -n 1)"; fi
+          if [ -z "$LD" ]; then
+            echo "::error::No linker script found. ch32fun layout:"; ls -R /tmp/ch32fun/ch32fun | head -50; tail -30 /tmp/ch32fun-make.log; exit 1
+          fi
+          echo "Using linker script: $LD"
+          mkdir -p /tmp/ch32pkg/share/ch32fun/ld
+          cp "$LD" /tmp/ch32pkg/share/ch32fun/ld/ch32v003.ld
+          cp -r /tmp/ch32fun/ch32fun /tmp/ch32fun/extralibs /tmp/ch32fun/misc /tmp/ch32pkg/share/ch32fun/
+          cp /tmp/ch32fun-commit.txt /tmp/ch32pkg/share/ch32fun/COMMIT.txt
+          test -f /tmp/ch32pkg/share/ch32fun/ch32fun/ch32fun.c
+          test -f /tmp/ch32pkg/share/ch32fun/misc/libgcc.a || echo "::warning::misc/libgcc.a not found; the cross libgcc will be used"
+
+      - name: Download sources
+        run: |
+          mkdir -p /tmp/src && cd /tmp/src
+          curl -fSL https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_V.tar.xz | tar -xJ
+          curl -fSL https://ftp.gnu.org/gnu/gcc/gcc-$GCC_V/gcc-$GCC_V.tar.xz | tar -xJ
+          cd gcc-$GCC_V && ./contrib/download_prerequisites
+
+      - name: Build PC-side riscv32 GCC (needed for libgcc)
+        run: |
+          S=/tmp/stage1
+          mkdir -p /tmp/b1 && cd /tmp/b1
+          /tmp/src/binutils-$BINUTILS_V/configure --prefix=$S --target=$TARGET --disable-nls --disable-werror --disable-gdb
+          make -j$(nproc) MAKEINFO=true && make install MAKEINFO=true
+          export PATH=$S/bin:$PATH
+          mkdir -p /tmp/g1 && cd /tmp/g1
+          /tmp/src/gcc-$GCC_V/configure --prefix=$S --target=$TARGET --enable-languages=c --disable-nls \
+            --disable-libssp --disable-shared --disable-threads --disable-libgomp --disable-libatomic \
+            --disable-libquadmath --disable-libsanitizer --without-headers --with-newlib \
+            --with-arch=rv32ec_zicsr --with-abi=ilp32e --with-multilib-generator="$MULTILIB"
+          make -j$(nproc) all-gcc all-target-libgcc MAKEINFO=true
+          make install-gcc install-target-libgcc MAKEINFO=true
+          $S/bin/$TARGET-gcc -print-multi-lib
+
+      - name: Smoke test with the PC-side compiler (same flags as the app)
+        run: |
+          export PATH=/tmp/stage1/bin:$PATH
+          F=/tmp/ch32pkg/share/ch32fun
+          cd /tmp/ch32fun/examples/blink
+          ls
+          $TARGET-gcc -g -Os -flto -ffunction-sections -fdata-sections -fmessage-length=0 -msmall-data-limit=8 \
+            -march=rv32ec_zicsr -mabi=ilp32e -static-libgcc -nostdlib -Wall -DCH32V003=1 -DF_CPU=48000000UL \
+            -I. -I$F/ch32fun -I$F/extralibs *.c $F/ch32fun/ch32fun.c -o /tmp/blink.elf \
+            -T $F/ld/ch32v003.ld -Wl,--gc-sections -L$F/misc -lgcc
+          $TARGET-objcopy -O ihex /tmp/blink.elf /tmp/blink.hex
+          $TARGET-objcopy -O binary /tmp/blink.elf /tmp/blink.bin
+          $TARGET-size /tmp/blink.elf
+          test -s /tmp/blink.hex && test -s /tmp/blink.bin
+
+      - name: Cross-build binutils and GCC to run on Android
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724" >/dev/null
+          N="$SDK_DIR/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "NDK_BIN=$N" >> "$GITHUB_ENV"
+          # GCC asks "$CC -print-multi-os-directory", which clang rejects.
+          for pair in "cc:clang" "cxx:clang++"; do
+            printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-print-multi-os-directory" ] && { echo .; exit 0; }; done\nexec %s "$@"\n' \
+              "$N/aarch64-linux-android$API-${pair#*:}" > /tmp/android-${pair%:*}
+            chmod +x /tmp/android-${pair%:*}
+          done
+          export PATH=/tmp/stage1/bin:$PATH
+          export CC=/tmp/android-cc CXX=/tmp/android-cxx
+          export AR=$N/llvm-ar RANLIB=$N/llvm-ranlib STRIP=$N/llvm-strip NM=$N/llvm-nm
+          export CC_FOR_BUILD=gcc CXX_FOR_BUILD=g++
+          export CFLAGS="-O2 -fPIE" CXXFLAGS="-O2 -fPIE"
+          export LDFLAGS="-pie -static-libstdc++ -Wl,-z,max-page-size=16384"
+          H="--build=x86_64-linux-gnu --host=aarch64-linux-android --target=$TARGET --prefix=/tmp/riscv-toolchain"
+          mkdir -p /tmp/b2 && cd /tmp/b2
+          /tmp/src/binutils-$BINUTILS_V/configure $H --disable-nls --disable-werror --disable-gdb --disable-gprofng
+          make -j$(nproc) MAKEINFO=true && make install MAKEINFO=true
+          mkdir -p /tmp/g2 && cd /tmp/g2
+          /tmp/src/gcc-$GCC_V/configure $H --enable-languages=c --disable-nls --disable-libssp --disable-shared \
+            --disable-threads --without-headers --with-newlib --enable-host-pie \
+            --with-arch=rv32ec_zicsr --with-abi=ilp32e --with-multilib-generator="$MULTILIB"
+          make -j$(nproc) all-host MAKEINFO=true
+          make install-host MAKEINFO=true
+          # libgcc and the multilib directories are target-side files: take them from the PC build.
+          mkdir -p /tmp/riscv-toolchain/lib/gcc
+          cp -a /tmp/stage1/lib/gcc/. /tmp/riscv-toolchain/lib/gcc/
+
+      - name: Verify and package
+        run: |
+          T=/tmp/riscv-toolchain
+          "$NDK_BIN/llvm-readelf" -h -l $T/bin/$TARGET-gcc | tee /tmp/check.txt
+          grep -q "Machine:.*AArch64" /tmp/check.txt
+          grep -q "/system/bin/linker64" /tmp/check.txt
+          for f in $T/bin/$TARGET-objcopy $T/bin/$TARGET-size $T/$TARGET/bin/as $T/$TARGET/bin/ld \
+                   $T/libexec/gcc/$TARGET/$GCC_V/cc1 $T/libexec/gcc/$TARGET/$GCC_V/collect2 \
+                   $T/libexec/gcc/$TARGET/$GCC_V/lto-wrapper; do
+            test -f "$f" || { echo "::error::missing $f"; exit 1; }
+            "$NDK_BIN/llvm-readelf" -h "$f" | grep -q "Machine:.*AArch64" || { echo "::error::$f is not AArch64"; exit 1; }
+          done
+          test -f $T/libexec/gcc/$TARGET/$GCC_V/liblto_plugin.so
+          test -d $T/lib/gcc/$TARGET/$GCC_V/rv32ec_zicsr/ilp32e || { echo "::error::rv32ec libgcc missing"; find $T/lib/gcc -maxdepth 4 -type d; exit 1; }
+          mkdir -p $T/share && cp -a /tmp/ch32pkg/share/ch32fun $T/share/
+          tar -cJf /tmp/ardroid-riscv-gcc-android-arm64.tar.xz -C /tmp riscv-toolchain
+          ls -l /tmp/ardroid-riscv-gcc-android-arm64.tar.xz
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: riscv-gcc-aarch64-linux-android
+          path: /tmp/ardroid-riscv-gcc-android-arm64.tar.xz
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ch32fun-probe-logs
+          path: |
+            /tmp/ch32fun-make.log
+            /tmp/generated-ld.txt
+            /tmp/ch32fun-commit.txt
