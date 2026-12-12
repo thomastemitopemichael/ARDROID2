@@ -149,6 +149,7 @@ object BoardsTxtParser {
             "1200bps CDC Reboot + UF2",
         )
         PlatformFamily.STM8 -> listOf("ST-Link V2 SWIM")
+        PlatformFamily.CH32V -> listOf("WCH-LinkE (minichlink, not supported yet)")
     }
 
     private fun inferUf2Family(family: PlatformFamily, mcu: String): Long = when {
@@ -164,6 +165,7 @@ object BoardsTxtParser {
         PlatformFamily.ESP32 -> "esptool"
         PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> "uf2conv"
         PlatformFamily.STM8 -> "stlink-swim"
+        PlatformFamily.CH32V -> "minichlink"
     }
 
     private fun defaultBaud(family: PlatformFamily): Int = when (family) {
@@ -171,5 +173,6 @@ object BoardsTxtParser {
         PlatformFamily.ESP32 -> 460800
         PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> 115200
         PlatformFamily.STM8 -> 0
+        PlatformFamily.CH32V -> 0
     }
 }
