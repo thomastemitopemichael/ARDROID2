@@ -430,6 +430,7 @@ private fun CreateProjectDialog(
             PlatformFamily.ESP32 -> listOf(ProjectBuildSystem.ARDUINO_SKETCH, ProjectBuildSystem.ESP_IDF_CMAKE)
             PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> listOf(ProjectBuildSystem.PICO_SDK_CMAKE, ProjectBuildSystem.ARDUINO_SKETCH)
             PlatformFamily.STM8 -> listOf(ProjectBuildSystem.SDCC_C)
+            PlatformFamily.CH32V -> listOf(ProjectBuildSystem.CH32FUN_C)
         }
     }
 
@@ -476,6 +477,7 @@ private fun CreateProjectDialog(
                                         PlatformFamily.ESP32 -> ProjectBuildSystem.ARDUINO_SKETCH
                                         PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> ProjectBuildSystem.PICO_SDK_CMAKE
                                         PlatformFamily.STM8 -> ProjectBuildSystem.SDCC_C
+                                        PlatformFamily.CH32V -> ProjectBuildSystem.CH32FUN_C
                                     }
                                     familyExpanded = false
                                 },
