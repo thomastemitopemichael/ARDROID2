@@ -787,6 +787,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 PlatformFamily.ESP32 -> "BIN"
                 PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 -> "UF2"
                 PlatformFamily.STM8 -> "IHEX"
+                PlatformFamily.CH32V -> "IHEX"
             }
             if (format != expected) {
                 val want = when (expected) { "IHEX" -> ".hex"; "UF2" -> ".uf2"; else -> ".bin" }
@@ -902,7 +903,11 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
             }
             val created = projectManager.createProject(
                 example.name, board.family,
-                if (board.family == PlatformFamily.STM8) ProjectBuildSystem.SDCC_C else ProjectBuildSystem.ARDUINO_SKETCH,
+                when (board.family) {
+                    PlatformFamily.STM8 -> ProjectBuildSystem.SDCC_C
+                    PlatformFamily.CH32V -> ProjectBuildSystem.CH32FUN_C
+                    else -> ProjectBuildSystem.ARDUINO_SKETCH
+                },
                 board.id,
             )
             val mainRel = created.activeFileRelativePath
