@@ -32,6 +32,7 @@ fun ExtensionsScreen(
     testRunning: Boolean,
     onSetEnabled: (String, Boolean) -> Unit,
     onRunTest: (ExtensionTestKind) -> Unit,
+    onOpenStm8Tools: () -> Unit = {},
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("extensions_screen"),
@@ -75,6 +76,7 @@ fun ExtensionsScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = { onRunTest(ExtensionTestKind.SDCC) }, enabled = !testRunning) { Text("Test SDCC") }
                                         Button(onClick = { onRunTest(ExtensionTestKind.ST_LINK) }, enabled = !testRunning) { Text("Test ST-Link") }
+                                        Button(onClick = onOpenStm8Tools, modifier = Modifier.testTag("open_stm8_tools")) { Text("Hex and memory tools") }
                                     }
                             }
                         }
