@@ -21,6 +21,8 @@ private val Context.ardroidPrefs: DataStore<Preferences> by preferencesDataStore
 data class IdeSettings(
     val darkTheme: Boolean = true,
     val editorFontSizeSp: Int = 14,
+    /** Whole-app zoom in percent (smaller icons, text and spacing = more room for the editor). */
+    val uiScalePercent: Int = 100,
     val tabSize: Int = 4,
     val showLineNumbers: Boolean = true,
     val autoSave: Boolean = true,
@@ -38,7 +40,12 @@ data class IdeSettings(
     val verifiedToolchains: Map<String, String> = emptyMap(),
     /** Ids of the extensions the user switched on (see ExtensionRegistry). */
     val enabledExtensions: Set<String> = ExtensionRegistry.defaultEnabledIds(),
-)
+) {
+    companion object {
+        const val UI_SCALE_MIN = 60
+        const val UI_SCALE_MAX = 130
+    }
+}
 
 class SettingsRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -46,6 +53,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val EDITOR_FONT_SIZE = intPreferencesKey("editor_font_size")
+        val UI_SCALE = intPreferencesKey("ui_scale_percent")
         val TAB_SIZE = intPreferencesKey("tab_size")
         val LINE_NUMBERS = booleanPreferencesKey("show_line_numbers")
         val AUTO_SAVE = booleanPreferencesKey("auto_save")
@@ -71,6 +79,7 @@ class SettingsRepository(private val context: Context) {
         IdeSettings(
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             editorFontSizeSp = prefs[Keys.EDITOR_FONT_SIZE] ?: 14,
+            uiScalePercent = (prefs[Keys.UI_SCALE] ?: 100).coerceIn(IdeSettings.UI_SCALE_MIN, IdeSettings.UI_SCALE_MAX),
             tabSize = prefs[Keys.TAB_SIZE] ?: 4,
             showLineNumbers = prefs[Keys.LINE_NUMBERS] ?: true,
             autoSave = prefs[Keys.AUTO_SAVE] ?: true,
@@ -91,6 +100,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDarkTheme(enabled: Boolean) {
         context.ardroidPrefs.edit { it[Keys.DARK_THEME] = enabled }
+    }
+
+    suspend fun setUiScalePercent(percent: Int) {
+        context.ardroidPrefs.edit { it[Keys.UI_SCALE] = percent.coerceIn(IdeSettings.UI_SCALE_MIN, IdeSettings.UI_SCALE_MAX) }
     }
 
     suspend fun setEditorFontSize(sizeSp: Int) {
