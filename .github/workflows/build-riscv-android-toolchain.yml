@@ -26,7 +26,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential bison flex texinfo curl xz-utils bzip2 \
-            git python3 zip gcc-riscv64-unknown-elf
+            git python3 zip gcc-riscv64-unknown-elf libnewlib-dev
 
       - name: Get ch32fun and make the linker script (fast check, before the long build)
         run: |
@@ -83,7 +83,7 @@ jobs:
           ls
           $TARGET-gcc -g -Os -flto -ffunction-sections -fdata-sections -fmessage-length=0 -msmall-data-limit=8 \
             -march=rv32ec_zicsr -mabi=ilp32e -static-libgcc -nostdlib -Wall -DCH32V003=1 -DF_CPU=48000000UL \
-            -I. -I$F/ch32fun -I$F/extralibs *.c $F/ch32fun/ch32fun.c -o /tmp/blink.elf \
+            -I. -I/usr/include/newlib -I$F/ch32fun -I$F/extralibs *.c $F/ch32fun/ch32fun.c -o /tmp/blink.elf \
             -T $F/ld/ch32v003.ld -Wl,--gc-sections -L$F/misc -lgcc
           $TARGET-objcopy -O ihex /tmp/blink.elf /tmp/blink.hex
           $TARGET-objcopy -O binary /tmp/blink.elf /tmp/blink.bin
