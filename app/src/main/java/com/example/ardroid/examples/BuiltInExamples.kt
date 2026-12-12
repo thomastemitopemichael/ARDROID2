@@ -11,6 +11,26 @@ object BuiltInExamples {
         else -> "LED_BUILTIN"
     }
 
+    /** C examples for the CH32V extension (ch32fun; each project also needs the funconfig.h from a new CH32V project). */
+    fun ch32v(): List<ExampleSketch> = listOf(
+        ExampleSketch("01.Basics", "Blink_PD6", """
+            |// Blinks an LED on PD6. Change the pin to match your board.
+            |#include "ch32fun.h"
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        funDigitalWrite(PD6, FUN_HIGH);
+            |        Delay_Ms(250);
+            |        funDigitalWrite(PD6, FUN_LOW);
+            |        Delay_Ms(250);
+            |    }
+            |}
+        """.trimMargin()),
+    )
+
     /** C examples for the STM8 extension (SDCC, no Arduino core). */
     fun stm8(): List<ExampleSketch> = listOf(
         ExampleSketch("01.Basics", "Blink_PB5", """

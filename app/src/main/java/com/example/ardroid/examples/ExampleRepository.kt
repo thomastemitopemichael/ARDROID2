@@ -38,6 +38,9 @@ class ExampleRepository(private val storage: WorkspaceStorageManager) {
         if (board?.family == PlatformFamily.STM8) {
             return BuiltInExamples.stm8().groupBy { it.group }.map { (name, list) -> ExampleGroup(name, list) }
         }
+        if (board?.family == PlatformFamily.CH32V) {
+            return BuiltInExamples.ch32v().groupBy { it.group }.map { (name, list) -> ExampleGroup(name, list) }
+        }
         val groups = mutableListOf<ExampleGroup>()
         groups.add(ExampleGroup("01.Basics", BuiltInExamples.basics(board)))
         groups.add(ExampleGroup("02.Digital & Analog", BuiltInExamples.io(board)))
