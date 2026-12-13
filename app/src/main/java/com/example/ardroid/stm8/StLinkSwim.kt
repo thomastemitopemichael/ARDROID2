@@ -7,8 +7,9 @@ import java.io.IOException
  * ST-Link V2 SWIM protocol (command bytes as used by the stm8flash project, GPL-2.0, which this file follows).
  * Every command is a 16-byte zero-padded packet: 0xF4 <sub-command> ...
  *
- * UNTESTED ON HARDWARE: the packet layouts come from reading stm8flash's stlinkv2.c. If a step fails, the
- * log shows the raw bytes so the layout can be corrected.
+ * The sequence and packet layouts follow stm8flash's stlinkv2.c command by command (every SWIM command is followed
+ * by a status wait; block writes carry their first 8 bytes inside the command packet). If a step fails, the error
+ * names the operation and shows the raw status bytes.
  */
 class StLinkSwim(private val usb: StLinkConnection, private val log: (String) -> Unit = {}) {
 
@@ -50,6 +51,7 @@ class StLinkSwim(private val usb: StLinkConnection, private val log: (String) ->
 
         private const val STATUS_OK = 0x00
         private const val STATUS_BUSY = 0x01
+        private const val STATUS_NO_RESPONSE = 0x04   // "target did not respond, SWIM not active?" (stm8flash)
 
         /** Command packet for a SWIM sub-command with extra bytes, before 16-byte padding. */
         fun swimCmd(sub: Int, vararg extra: Int): ByteArray {
@@ -149,42 +151,47 @@ class StLinkSwim(private val usb: StLinkConnection, private val log: (String) ->
         val cap = usb.readBytes(8)
         log("Capabilities: " + cap.joinToString(" ") { "%02X".format(it) })
 
-        // Reset the MCU into SWIM-listening state.
-        usb.sendCommand(swimCmd(SWIM_ASSERT_RESET))
-        usb.sendCommand(swimCmd(SWIM_ENTER_SEQ))
+        // Reset the MCU into SWIM-listening state. Like stm8flash, wait for the ST-Link to finish every one of these
+        // commands (the entry sequence takes time on the wire); sending the next one early made the target stop answering.
+        swimCmdWait(SWIM_ASSERT_RESET)
+        swimCmdWait(SWIM_ENTER_SEQ)
         writeByte(Stm8Device.SWIM_CSR, 0xA1)
-        usb.sendCommand(swimCmd(SWIM_DEASSERT_RESET))
+        swimCmdWait(SWIM_DEASSERT_RESET)
         Thread.sleep(2)
         if (fast) {
             highSpeed()
         } else {
-            usb.sendCommand(swimCmd(SWIM_SPEED, 0x00))
             log("SWIM low speed (safe mode)")
         }
+        // Diagnostic: SWIM_CSR is the one register that always answers when the link is alive.
+        runCatching { readByte(Stm8Device.SWIM_CSR) }
+            .onSuccess { log("SWIM_CSR = %02X".format(it)) }
+            .onFailure { log("SWIM_CSR read failed: ${it.message}") }
         log("SWIM session ready")
     }
 
     private fun highSpeed() {
+        var csr = 0
         var ready = false
         for (i in 0 until 10) {
-            if ((readByte(Stm8Device.SWIM_CSR) and 0x02) != 0) { ready = true; break }
+            csr = readByte(Stm8Device.SWIM_CSR)
+            if ((csr and 0x02) != 0) { ready = true; break }
             Thread.sleep(1)
         }
-        if (!ready) {
+        swimCmdWait(SWIM_RESET)                       // resync the clocking
+        if (ready) {
+            writeByte(Stm8Device.SWIM_CSR, csr or 0x10)   // HS bit in SWIM_CSR
+            swimCmdWait(SWIM_SPEED, 0x01)                 // then tell the ST-Link to use the high-speed format
+            log("SWIM high speed on")
+        } else {
             log("Target not ready for high speed, staying on low speed")
-            usb.sendCommand(swimCmd(SWIM_SPEED, 0x00))
-            return
         }
-        usb.sendCommand(swimCmd(SWIM_RESET))
-        writeByte(Stm8Device.SWIM_CSR, readByte(Stm8Device.SWIM_CSR) or 0x10)
-        usb.sendCommand(swimCmd(SWIM_SPEED, 0x01))
-        log("SWIM high speed on")
     }
 
     /** Resets the target so it runs the new firmware. */
     fun resetTarget() {
         writeByte(Stm8Device.SWIM_CSR, readByte(Stm8Device.SWIM_CSR) or 0x04)
-        usb.sendCommand(swimCmd(SWIM_GEN_RST))
+        swimCmdWait(SWIM_GEN_RST)
         Thread.sleep(2)
     }
 
@@ -214,37 +221,64 @@ class StLinkSwim(private val usb: StLinkConnection, private val log: (String) ->
 
     // ---- memory access ----
 
-    private fun waitStatus(strict: Boolean) {
-        var last = -1
+    /**
+     * Waits until the ST-Link reports the last SWIM command as finished (status 0), as stm8flash's swim_cmd() does:
+     * any other status means "not done yet" and is polled again; only when the same non-zero status repeats 4 times
+     * (or the target stays BUSY for a second) is it an error. [what] names the operation in the error message.
+     */
+    private fun waitStatus(what: String) {
+        var prev: ByteArray? = null
+        var stalls = 0
+        var code = STATUS_OK
+        var raw = ByteArray(4)
         for (attempt in 0 until 100) {
             usb.sendCommand(swimCmd(SWIM_READ_STATUS))
-            val r = usb.readBytes(4)
-            val s = r[0].toInt() and 0xFF
-            if (s == STATUS_OK) return
-            if (s == STATUS_BUSY) { Thread.sleep(5); continue }
-            last = s
-            if (!strict) return
-            throw IOException("SWIM error 0x%02X (raw %s)".format(s, r.joinToString(" ") { "%02X".format(it) }))
+            raw = usb.readBytes(4)
+            code = raw[0].toInt() and 0xFF
+            if (code == STATUS_OK) return
+            if (code != STATUS_BUSY) {
+                val p = prev
+                stalls = if (p != null && p.contentEquals(raw)) stalls + 1 else 0
+                prev = raw
+                if (stalls >= 4) break
+            }
+            Thread.sleep(10)
         }
-        if (strict) throw IOException("SWIM target stayed busy (last status $last)")
+        val hex = raw.joinToString(" ") { "%02X".format(it) }
+        if (code == STATUS_BUSY) throw IOException("SWIM target stayed busy while $what")
+        val hint = if (code == STATUS_NO_RESPONSE) ": the chip did not answer (check the RST wire, power and read-out protection)" else ""
+        throw IOException("SWIM error 0x%02X (raw %s) while %s%s".format(code, hex, what, hint))
+    }
+
+    /** Sends a SWIM sub-command (no memory data) and waits for it to finish. */
+    private fun swimCmdWait(sub: Int, vararg extra: Int) {
+        usb.sendCommand(swimCmd(sub, *extra))
+        waitStatus("running SWIM command 0x%02X".format(sub))
     }
 
     fun readByte(address: Int): Int = readRange(address, 1)[0].toInt() and 0xFF
 
     fun writeByte(address: Int, value: Int) {
-        val cmd = swimCmd(
-            SWIM_WRITEMEM, 0x00, 0x01, 0x00,
-            (address shr 16) and 0xFF, (address shr 8) and 0xFF, address and 0xFF, value and 0xFF,
-        )
-        retry { usb.sendCommand(cmd); waitStatus(strict = true) }
+        writeBlock(address, byteArrayOf(value.toByte()))
     }
 
+    /**
+     * Writes [data] to target memory. Packet layout as in stm8flash: the 16-byte command packet holds
+     * `F4 0A sizeHi sizeLo 00 EX HI LO` and its LAST 8 bytes already carry the first 8 data bytes; only the rest of the
+     * data (if any) follows as a second USB transfer. (Sending 16 command bytes and then all the data shifted every
+     * block by 8 bytes and left 8 stray bytes in the pipe.)
+     */
     fun writeBlock(address: Int, data: ByteArray) {
         require(data.isNotEmpty() && data.size <= 0xFFFF)
+        val head = memCmd(SWIM_WRITEMEM, address, data.size)
+        val inPacket = minOf(8, data.size)
+        val packet = ByteArray(16)
+        System.arraycopy(head, 0, packet, 0, head.size)
+        System.arraycopy(data, 0, packet, 8, inPacket)
         retry {
-            usb.sendCommand(memCmd(SWIM_WRITEMEM, address, data.size))
-            usb.writeBytes(data)
-            waitStatus(strict = true)
+            usb.sendCommand(packet)
+            if (data.size > inPacket) usb.writeBytes(data.copyOfRange(inPacket, data.size))
+            waitStatus("writing %d byte(s) at 0x%04X".format(data.size, address))
         }
     }
 
@@ -255,7 +289,8 @@ class StLinkSwim(private val usb: StLinkConnection, private val log: (String) ->
             val n = minOf(readBufSize, length - done)
             val chunk = retryValue {
                 usb.sendCommand(memCmd(SWIM_READMEM, address + done, n))
-                waitStatus(strict = false)
+                // A failed read used to be ignored and returned zeros; now it is an error.
+                waitStatus("reading %d byte(s) at 0x%04X".format(n, address + done))
                 usb.sendCommand(swimCmd(SWIM_READBUF))
                 usb.readBytes(n)
             }
