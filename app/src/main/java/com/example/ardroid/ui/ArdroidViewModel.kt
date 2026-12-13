@@ -170,6 +170,17 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         Stm8BuildInfo(device, proj?.name ?: "", hex, hex?.let { it.substringBeforeLast('.') + ".map" })
     }
 
+    /** CH32V tools through minichlink (WCH-LinkE): flash, read, erase, reboot, printf terminal. */
+    val ch32vTools = Ch32vToolsController(
+        application, viewModelScope, usbManager,
+        lastBin = {
+            _lastBuildResult.value?.takeIf { it.success }?.artifacts?.firstOrNull { it.format.equals("BIN", ignoreCase = true) }?.absolutePath
+        },
+        flashSizeBytes = {
+            (boards.value.firstOrNull { it.id == _activeProject.value?.targetBoardId }?.flashKb ?: 16) * 1024
+        },
+    )
+
     /** STM8 debugger (halt, run, step, registers, memory, two hardware breakpoints). */
     val stm8Debug = Stm8DebugController(viewModelScope, usbManager) {
         val hex = _lastBuildResult.value?.takeIf { it.success }?.artifacts?.firstOrNull { it.format.equals("IHEX", ignoreCase = true) }?.absolutePath
