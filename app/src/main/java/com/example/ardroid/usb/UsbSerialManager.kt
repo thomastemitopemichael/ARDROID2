@@ -284,6 +284,12 @@ class UsbSerialManager(private val context: Context) {
             )
         }
 
+        if (kind == UsbDriverKind.WCH_LINK) {
+            return Result.failure(
+                IllegalStateException("A WCH-LinkE is a programmer, not a serial port. Use Upload (CH32V) or the CH32V tools instead.")
+            )
+        }
+
         val conn = mgr.openDevice(dev)
             ?: return Result.failure(IllegalStateException("Failed to open UsbDeviceConnection"))
 
@@ -404,7 +410,8 @@ class UsbSerialManager(private val context: Context) {
     private fun classifyDriver(dev: UsbDevice): UsbDriverKind = when (dev.vendorId) {
         0x0483 -> UsbDriverKind.ST_LINK
         0x10C4 -> UsbDriverKind.CP210X
-        0x1A86 -> UsbDriverKind.CH340
+        // The WCH-LinkE programmer is not a CH340 serial adapter, even though it uses WCH's vendor id.
+        0x1A86 -> if (dev.productId in setOf(0x8010, 0x8011, 0x8012)) UsbDriverKind.WCH_LINK else UsbDriverKind.CH340
         0x0403 -> UsbDriverKind.FTDI
         0x067B -> UsbDriverKind.PL2303
         0x2E8A -> if (dev.productId == 0x0003 || dev.productId == 0x000F) UsbDriverKind.RP_BOOTSEL else UsbDriverKind.CDC_ACM
