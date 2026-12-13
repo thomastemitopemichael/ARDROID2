@@ -216,7 +216,7 @@ class ProjectManager(
                     |#ifndef _FUNCONFIG_H
                     |#define _FUNCONFIG_H
                     |
-                    |#define CH32V003 1
+                    |#define ${com.example.ardroid.compiler.Ch32vTargets.targetMcuName(boardId.substringAfterLast(':'))} 1
                     |
                     |#endif
                     """.trimMargin() + "\n"
@@ -458,11 +458,18 @@ class ProjectManager(
             val sourceExts = setOf("ino", "cpp", "c", "h", "hpp")
             val hasPicoCmake = allFiles.any { it.name == "CMakeLists.txt" && it.readText().contains("pico_sdk_init") }
             val hasEspIdfCmake = allFiles.any { it.name == "CMakeLists.txt" && it.readText().contains("idf_component_register") }
+            // A ch32fun project: funconfig.h next to the sources, or sources that include ch32fun.h.
+            val looksCh32v = allFiles.any { it.name == "funconfig.h" } ||
+                allFiles.any { it.extension.equals("c", true) && it.readText().take(20_000).contains("ch32fun.h") }
+            val ch32vText = allFiles.filter { it.name == "funconfig.h" || it.name.equals("Makefile", true) }.joinToString("\n") { it.readText() }
+            val ch32vBoardId = "ch32v:ch32fun:" + (com.example.ardroid.compiler.Ch32vTargets.all
+                .firstOrNull { t -> Regex(t.family, RegexOption.IGNORE_CASE).containsMatchIn(ch32vText) }?.prefix ?: "ch32v003f4p6")
             val firstSource = allFiles.firstOrNull { it.extension.equals("ino", true) }
                 ?: allFiles.firstOrNull { it.name.equals("main.cpp", true) }
                 ?: allFiles.firstOrNull { it.extension.lowercase() == "cpp" }
                 ?: allFiles.firstOrNull { it.extension.lowercase() in sourceExts }
-            val relMain = firstSource?.canonicalPath
+            val mainC = if (looksCh32v) allFiles.firstOrNull { it.extension.equals("c", true) && Regex("""\bint\s+main\s*\(""").containsMatchIn(it.readText()) } else null
+            val relMain = (mainC ?: firstSource)?.canonicalPath
                 ?.removePrefix(projectRoot.canonicalPath)
                 ?.trimStart(File.separatorChar)
                 ?: allFiles.firstOrNull()?.name ?: "main.ino"
@@ -485,6 +492,8 @@ class ProjectManager(
             }
 
             val (family, buildSystem, boardId) = when {
+                looksCh32v && !hasPicoCmake && !hasEspIdfCmake ->
+                    Triple(PlatformFamily.CH32V, ProjectBuildSystem.CH32FUN_C, ch32vBoardId)
                 hasPicoCmake -> Triple(PlatformFamily.RP_PICO, ProjectBuildSystem.PICO_SDK_CMAKE, "rp2040:rp2040:rpipico")
                 hasEspIdfCmake -> Triple(PlatformFamily.ESP32, ProjectBuildSystem.ESP_IDF_CMAKE, esp32BoardId)
                 looksEsp32 -> Triple(PlatformFamily.ESP32, ProjectBuildSystem.ARDUINO_SKETCH, esp32BoardId)
