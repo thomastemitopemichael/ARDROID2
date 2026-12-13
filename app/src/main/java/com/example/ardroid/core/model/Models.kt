@@ -9,6 +9,7 @@ enum class PlatformFamily(val displayName: String, val shortTag: String) {
     RP_PICO("Raspberry Pi Pico", "RP2040"),
     RP_PICO2("Raspberry Pi Pico 2", "RP2350"),
     STM8("STMicroelectronics STM8", "STM8"),
+    CH32V("WCH CH32V (RISC-V)", "CH32V"),
 }
 
 @Serializable
@@ -17,6 +18,7 @@ enum class ProjectBuildSystem(val label: String) {
     ESP_IDF_CMAKE("ESP-IDF (CMake)"),
     PICO_SDK_CMAKE("Pico SDK (CMake)"),
     SDCC_C("STM8 C (SDCC)"),
+    CH32FUN_C("CH32V C (ch32fun)"),
 }
 
 @Serializable
