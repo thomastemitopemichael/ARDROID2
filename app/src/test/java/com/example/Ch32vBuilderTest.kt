@@ -15,7 +15,8 @@ class Ch32vBuilderTest {
     }
 
     @Test fun linkFlagsUseTheGeneratedScript() {
-        assertEquals(listOf("-T", "/x/ch32v003.ld", "-Wl,--gc-sections", "-L/m", "-lgcc"), Ch32vBuilder.linkFlags("/x/ch32v003.ld", "/m"))
+        assertEquals(listOf("-T", "/x/ch32v003.ld", "-Wl,--gc-sections", "-Wl,-Map=/m.map", "-lgcc"), Ch32vBuilder.linkFlags("/x/ch32v003.ld", "/m.map"))
+        assertEquals(listOf("-T", "/x/a.ld", "-Wl,--gc-sections", "-lgcc"), Ch32vBuilder.linkFlags("/x/a.ld"))
     }
 
     @Test fun gccDiagnosticsAreParsed() {
