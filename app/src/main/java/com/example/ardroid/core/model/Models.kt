@@ -175,6 +175,7 @@ enum class UsbDriverKind(val label: String) {
     PL2303("PL2303"),
     RP_BOOTSEL("RP2040/RP2350 BOOTSEL"),
     ST_LINK("ST-Link (SWIM)"),
+    WCH_LINK("WCH-LinkE (programmer)"),
     UNKNOWN("USB Serial"),
 }
 
