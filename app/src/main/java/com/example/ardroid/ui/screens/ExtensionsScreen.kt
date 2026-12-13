@@ -35,6 +35,7 @@ fun ExtensionsScreen(
     onRunTest: (ExtensionTestKind) -> Unit,
     onOpenStm8Tools: () -> Unit = {},
     onOpenStm8Debugger: () -> Unit = {},
+    onOpenCh32vTools: () -> Unit = {},
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("extensions_screen"),
@@ -73,6 +74,10 @@ fun ExtensionsScreen(
                                 "${ExtensionRegistry.FRAMEWORK_TEST_ID}/tools" ->
                                     Button(onClick = { onRunTest(ExtensionTestKind.BUNDLED_TOOL) }, enabled = !testRunning) {
                                         Text("Run bundled tool")
+                                    }
+                                "${ExtensionRegistry.CH32V_ID}/tools" ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = onOpenCh32vTools, modifier = Modifier.testTag("open_ch32v_tools")) { Text("Flash, read and terminal") }
                                     }
                                 "${ExtensionRegistry.STM8_ID}/tools" ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
