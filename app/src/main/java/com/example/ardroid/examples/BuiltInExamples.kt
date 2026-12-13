@@ -11,9 +11,13 @@ object BuiltInExamples {
         else -> "LED_BUILTIN"
     }
 
-    /** C examples for the CH32V extension (ch32fun; each project also needs the funconfig.h from a new CH32V project). */
+    /**
+     * C examples for the CH32V extension (ch32fun). Pin names (PD6, PC0 ...) and GPIO_* macros follow CH32V003 and
+     * CH32V002; for other chips use the "ch32fun examples" group, which ships with the library itself.
+     * Examples with printf bring their own funconfig.h.
+     */
     fun ch32v(): List<ExampleSketch> = listOf(
-        ExampleSketch("01.Basics", "Blink_PD6", """
+        ExampleSketch("01.Basics", "Blink_PD6", ext = "c", code = """
             |// Blinks an LED on PD6. Change the pin to match your board.
             |#include "ch32fun.h"
             |
@@ -28,7 +32,338 @@ object BuiltInExamples {
             |        Delay_Ms(250);
             |    }
             |}
-        """.trimMargin()),
+        """.trimMargin() + "\n"),
+        ExampleSketch("01.Basics", "Blink_PC0", ext = "c", code = """
+            |// Blinks an LED on PC0 (a pin that exists on every CH32V00x package with 16+ pins).
+            |#include "ch32fun.h"
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PC0, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        funDigitalWrite(PC0, FUN_HIGH);
+            |        Delay_Ms(500);
+            |        funDigitalWrite(PC0, FUN_LOW);
+            |        Delay_Ms(500);
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("01.Basics", "Blink_Fast_Slow", ext = "c", code = """
+            |// Blinks fast five times, then slowly twice, forever.
+            |#include "ch32fun.h"
+            |
+            |static void blink(int times, int ms) {
+            |    for (int i = 0; i < times; i++) {
+            |        funDigitalWrite(PD6, FUN_HIGH);
+            |        Delay_Ms(ms);
+            |        funDigitalWrite(PD6, FUN_LOW);
+            |        Delay_Ms(ms);
+            |    }
+            |}
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        blink(5, 80);
+            |        blink(2, 500);
+            |        Delay_Ms(500);
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("01.Basics", "SOS_Morse", ext = "c", code = """
+            |// Sends SOS in Morse code on PD6.
+            |#include "ch32fun.h"
+            |
+            |static void pulse(int ms) {
+            |    funDigitalWrite(PD6, FUN_HIGH);
+            |    Delay_Ms(ms);
+            |    funDigitalWrite(PD6, FUN_LOW);
+            |    Delay_Ms(150);
+            |}
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        for (int i = 0; i < 3; i++) pulse(150);   // S
+            |        Delay_Ms(300);
+            |        for (int i = 0; i < 3; i++) pulse(450);   // O
+            |        Delay_Ms(300);
+            |        for (int i = 0; i < 3; i++) pulse(150);   // S
+            |        Delay_Ms(2000);
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("01.Basics", "Alternate_Two_LEDs", ext = "c", code = """
+            |// Two LEDs on PD6 and PC0 take turns.
+            |#include "ch32fun.h"
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    funPinMode(PC0, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        funDigitalWrite(PD6, FUN_HIGH);
+            |        funDigitalWrite(PC0, FUN_LOW);
+            |        Delay_Ms(300);
+            |        funDigitalWrite(PD6, FUN_LOW);
+            |        funDigitalWrite(PC0, FUN_HIGH);
+            |        Delay_Ms(300);
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("02.Digital & Analog", "Button_LED", ext = "c", code = """
+            |// LED on PD6 follows a push button between PC1 and ground (internal pull-up).
+            |#include "ch32fun.h"
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    funPinMode(PC1, GPIO_CNF_IN_PUPD);
+            |    funDigitalWrite(PC1, FUN_HIGH);               // pull-up: the button reads 0 when pressed
+            |    while (1) {
+            |        funDigitalWrite(PD6, funDigitalRead(PC1) ? FUN_LOW : FUN_HIGH);
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("02.Digital & Analog", "Button_Toggle", ext = "c", code = """
+            |// Each press of the button on PC1 toggles the LED on PD6 (with a simple debounce).
+            |#include "ch32fun.h"
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    funPinMode(PC1, GPIO_CNF_IN_PUPD);
+            |    funDigitalWrite(PC1, FUN_HIGH);
+            |    int led = 0, last = 1;
+            |    while (1) {
+            |        int now = funDigitalRead(PC1) ? 1 : 0;
+            |        if (last == 1 && now == 0) {
+            |            led = !led;
+            |            funDigitalWrite(PD6, led ? FUN_HIGH : FUN_LOW);
+            |            Delay_Ms(30);                         // debounce
+            |        }
+            |        last = now;
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("02.Digital & Analog", "Chaser_4_LEDs", ext = "c", code = """
+            |// Knight-Rider style chaser over PC0, PC1, PC2, PC3.
+            |#include "ch32fun.h"
+            |
+            |static const uint8_t pins[4] = { PC0, PC1, PC2, PC3 };
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    for (int i = 0; i < 4; i++) funPinMode(pins[i], GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        for (int i = 0; i < 4; i++) { funDigitalWrite(pins[i], FUN_HIGH); Delay_Ms(100); funDigitalWrite(pins[i], FUN_LOW); }
+            |        for (int i = 2; i > 0; i--) { funDigitalWrite(pins[i], FUN_HIGH); Delay_Ms(100); funDigitalWrite(pins[i], FUN_LOW); }
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("02.Digital & Analog", "Binary_Counter", ext = "c", code = """
+            |// Counts 0 to 15 in binary on PC0..PC3.
+            |#include "ch32fun.h"
+            |
+            |static const uint8_t pins[4] = { PC0, PC1, PC2, PC3 };
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    for (int i = 0; i < 4; i++) funPinMode(pins[i], GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        for (int n = 0; n < 16; n++) {
+            |            for (int b = 0; b < 4; b++) funDigitalWrite(pins[b], (n >> b) & 1 ? FUN_HIGH : FUN_LOW);
+            |            Delay_Ms(400);
+            |        }
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("02.Digital & Analog", "Soft_PWM_Fade", ext = "c", code = """
+            |// Fades an LED on PD6 in and out with software PWM.
+            |#include "ch32fun.h"
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        for (int step = 0; step < 200; step++) {
+            |            int level = step < 100 ? step : 200 - step;      // 0..100..0
+            |            for (int rep = 0; rep < 5; rep++) {
+            |                funDigitalWrite(PD6, FUN_HIGH);
+            |                Delay_Us(level * 5);
+            |                funDigitalWrite(PD6, FUN_LOW);
+            |                Delay_Us((100 - level) * 5);
+            |            }
+            |        }
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("02.Digital & Analog", "Square_Wave_PD6", ext = "c", code = """
+            |// About 1 kHz square wave on PD6 (check with a scope or a buzzer).
+            |#include "ch32fun.h"
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        funDigitalWrite(PD6, FUN_HIGH);
+            |        Delay_Us(500);
+            |        funDigitalWrite(PD6, FUN_LOW);
+            |        Delay_Us(500);
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("02.Digital & Analog", "Random_Blink", ext = "c", code = """
+            |// Blinks PD6 at pseudo-random intervals (a small LFSR).
+            |#include "ch32fun.h"
+            |
+            |static uint16_t lfsr = 0xACE1u;
+            |static uint16_t next_random(void) {
+            |    uint16_t bit = ((lfsr >> 0) ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1u;
+            |    lfsr = (lfsr >> 1) | (bit << 15);
+            |    return lfsr;
+            |}
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    while (1) {
+            |        funDigitalWrite(PD6, FUN_HIGH);
+            |        Delay_Ms(30 + (next_random() & 0xFF));
+            |        funDigitalWrite(PD6, FUN_LOW);
+            |        Delay_Ms(30 + (next_random() & 0x1FF));
+            |    }
+            |}
+        """.trimMargin() + "\n"),
+        ExampleSketch("02.Digital & Analog", "ADC_Read_PD4", ext = "c", code = """
+            |// Reads the ADC on PD4 (A7) and prints it. Needs the printf terminal (Tools, Terminal).
+            |#include "ch32fun.h"
+            |#include <stdio.h>
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funAnalogInit();
+            |    while (1) {
+            |        int v = funAnalogRead(ANALOG_7);          // PD4
+            |        printf("PD4 = %d\n", v);
+            |        Delay_Ms(500);
+            |    }
+            |}
+        """.trimMargin() + "\n", extra = mapOf("funconfig.h" to """
+            |#ifndef _FUNCONFIG_H
+            |#define _FUNCONFIG_H
+            |
+            |#define FUNCONF_USE_DEBUGPRINTF 1
+            |
+            |#endif
+        """.trimMargin() + "\n")),
+        ExampleSketch("03.Communication", "Printf_Hello", ext = "c", code = """
+            |// Prints over the single programming wire; open the CH32V terminal to read it.
+            |#include "ch32fun.h"
+            |#include <stdio.h>
+            |
+            |int main() {
+            |    SystemInit();
+            |    int n = 0;
+            |    while (1) {
+            |        printf("Hello from ARDROID, count = %d\n", n++);
+            |        Delay_Ms(1000);
+            |    }
+            |}
+        """.trimMargin() + "\n", extra = mapOf("funconfig.h" to """
+            |#ifndef _FUNCONFIG_H
+            |#define _FUNCONFIG_H
+            |
+            |#define FUNCONF_USE_DEBUGPRINTF 1
+            |
+            |#endif
+        """.trimMargin() + "\n")),
+        ExampleSketch("03.Communication", "Printf_Blink_Counter", ext = "c", code = """
+            |// Blinks PD6 and prints how many blinks happened.
+            |#include "ch32fun.h"
+            |#include <stdio.h>
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PD6, GPIO_Speed_10MHz | GPIO_CNF_OUT_PP);
+            |    for (int n = 1; ; n++) {
+            |        funDigitalWrite(PD6, FUN_HIGH);
+            |        Delay_Ms(200);
+            |        funDigitalWrite(PD6, FUN_LOW);
+            |        Delay_Ms(200);
+            |        printf("blink %d\n", n);
+            |    }
+            |}
+        """.trimMargin() + "\n", extra = mapOf("funconfig.h" to """
+            |#ifndef _FUNCONFIG_H
+            |#define _FUNCONFIG_H
+            |
+            |#define FUNCONF_USE_DEBUGPRINTF 1
+            |
+            |#endif
+        """.trimMargin() + "\n")),
+        ExampleSketch("03.Communication", "Printf_Button_Events", ext = "c", code = """
+            |// Prints a line every time the button on PC1 is pressed.
+            |#include "ch32fun.h"
+            |#include <stdio.h>
+            |
+            |int main() {
+            |    SystemInit();
+            |    funGpioInitAll();
+            |    funPinMode(PC1, GPIO_CNF_IN_PUPD);
+            |    funDigitalWrite(PC1, FUN_HIGH);
+            |    int presses = 0, last = 1;
+            |    while (1) {
+            |        int now = funDigitalRead(PC1) ? 1 : 0;
+            |        if (last && !now) { presses++; printf("pressed %d times\n", presses); Delay_Ms(30); }
+            |        last = now;
+            |    }
+            |}
+        """.trimMargin() + "\n", extra = mapOf("funconfig.h" to """
+            |#ifndef _FUNCONFIG_H
+            |#define _FUNCONFIG_H
+            |
+            |#define FUNCONF_USE_DEBUGPRINTF 1
+            |
+            |#endif
+        """.trimMargin() + "\n")),
+        ExampleSketch("03.Communication", "UART_Printf_PD5", ext = "c", code = """
+            |// printf on the hardware UART (TX = PD5, 115200 baud) for a USB-serial adapter.
+            |#include "ch32fun.h"
+            |#include <stdio.h>
+            |
+            |int main() {
+            |    SystemInit();
+            |    int n = 0;
+            |    while (1) {
+            |        printf("UART hello %d\n", n++);
+            |        Delay_Ms(1000);
+            |    }
+            |}
+        """.trimMargin() + "\n", extra = mapOf("funconfig.h" to """
+            |#ifndef _FUNCONFIG_H
+            |#define _FUNCONFIG_H
+            |
+            |#define FUNCONF_USE_UARTPRINTF 1
+            |#define FUNCONF_UART_PRINTF_BAUD 115200
+            |
+            |#endif
+        """.trimMargin() + "\n")),
     )
 
     /** C examples for the STM8 extension (SDCC, no Arduino core). */

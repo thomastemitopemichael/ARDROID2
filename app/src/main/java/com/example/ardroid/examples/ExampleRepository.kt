@@ -11,10 +11,14 @@ data class ExampleSketch(
     val name: String,
     val code: String? = null,
     val folder: File? = null,
+    /** File extension of the main file for built-in code ("ino" for Arduino, "c" for CH32V). */
+    val ext: String = "ino",
+    /** Extra built-in files (name to text), e.g. a funconfig.h that belongs to the example. */
+    val extra: Map<String, String> = emptyMap(),
 ) {
     /** Main file text plus any sibling .h/.cpp/.c/.ino files that belong to the example. */
     fun files(): Map<String, String> {
-        if (code != null) return mapOf("$name.ino" to code)
+        if (code != null) return linkedMapOf("$name.$ext" to code) + extra
         val dir = folder ?: return emptyMap()
         val out = linkedMapOf<String, String>()
         val exts = setOf("ino", "pde", "h", "hpp", "cpp", "c", "S", "txt", "json")
@@ -32,14 +36,25 @@ data class ExampleGroup(val title: String, val items: List<ExampleSketch>)
  * Examples for the active board, like ArduinoDroid's "Examples" menu: a built-in "Basics" set plus every
  * example that ships inside the installed board package and installed libraries.
  */
-class ExampleRepository(private val storage: WorkspaceStorageManager) {
+class ExampleRepository(
+    private val storage: WorkspaceStorageManager,
+    /** The examples folder shipped with ch32fun inside the bundled RISC-V toolchain, if installed. */
+    private val ch32funExamples: () -> File? = { null },
+) {
 
     fun groupsFor(board: BoardSpec?): List<ExampleGroup> {
         if (board?.family == PlatformFamily.STM8) {
             return BuiltInExamples.stm8().groupBy { it.group }.map { (name, list) -> ExampleGroup(name, list) }
         }
         if (board?.family == PlatformFamily.CH32V) {
-            return BuiltInExamples.ch32v().groupBy { it.group }.map { (name, list) -> ExampleGroup(name, list) }
+            val groups = BuiltInExamples.ch32v().groupBy { it.group }.map { (name, list) -> ExampleGroup(name, list) }.toMutableList()
+            val dir = runCatching { ch32funExamples() }.getOrNull()
+            if (dir != null && dir.isDirectory) {
+                val items = dir.listFiles().orEmpty().filter { d -> d.isDirectory && d.walkTopDown().maxDepth(2).any { it.isFile && it.extension == "c" } }
+                    .sortedBy { it.name.lowercase() }.map { ExampleSketch("ch32fun examples", it.name, folder = it) }
+                if (items.isNotEmpty()) groups.add(ExampleGroup("ch32fun examples", items))
+            }
+            return groups
         }
         val groups = mutableListOf<ExampleGroup>()
         groups.add(ExampleGroup("01.Basics", BuiltInExamples.basics(board)))
