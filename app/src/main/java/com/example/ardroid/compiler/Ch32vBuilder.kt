@@ -31,16 +31,20 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
 
         /** ch32fun's usual flags for CH32V003 (rv32ec, no libc: ch32fun brings its own startup and printf). */
         fun compileFlags(mcu: String, cpuMhz: Int, includeDirs: List<String>): List<String> = buildList {
+            val t = Ch32vTargets.forMcu(mcu) ?: Ch32vTargets.fallback
             addAll(listOf("-g", "-Os", "-flto", "-ffunction-sections", "-fdata-sections", "-fmessage-length=0", "-msmall-data-limit=8"))
-            addAll(listOf("-march=rv32ec_zicsr", "-mabi=ilp32e", "-static-libgcc", "-nostdlib", "-Wall"))
-            add("-D${mcu.uppercase().take(8)}=1")                // -DCH32V003=1
+            addAll(listOf("-march=${t.march}", "-mabi=${t.mabi}", "-static-libgcc", "-nostdlib", "-Wall"))
+            t.defines.forEach { add("-D$it=1") }                 // -DCH32V003=1 and the family define
             add("-DF_CPU=${cpuMhz}000000UL")
             includeDirs.forEach { add("-I$it") }
         }
 
-        fun linkFlags(linkerScript: String, libDir: String): List<String> = listOf(
-            "-T", linkerScript, "-Wl,--gc-sections", "-L$libDir", "-lgcc",
-        )
+        /** The cross-built libgcc of the matching multilib is found by GCC itself; ch32fun's prebuilt one is rv32e only. */
+        fun linkFlags(linkerScript: String, mapFile: String? = null): List<String> = buildList {
+            addAll(listOf("-T", linkerScript, "-Wl,--gc-sections"))
+            if (mapFile != null) add("-Wl,-Map=$mapFile")
+            add("-lgcc")
+        }
 
         private val diagRegex = Regex("""^(.+?):(\d+):(?:(\d+):)?\s*(error|fatal error|warning):\s*(.+)$""")
 
@@ -59,6 +63,7 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
     private val gcc = File(root, "bin/$PREFIX-gcc")
     private val objcopy = File(root, "bin/$PREFIX-objcopy")
     private val size = File(root, "bin/$PREFIX-size")
+    private val nm = File(root, "$PREFIX/bin/nm")
     private val fun_ = File(root, "share/ch32fun")
 
     fun build(
@@ -74,7 +79,8 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
             return fail(127, "MISSING_TOOLCHAIN", "RISC-V GCC missing")
         }
         val ch32fun = File(fun_, "ch32fun")
-        val ld = File(fun_, "ld/${board.mcu.lowercase().take(8)}.ld")
+        val target = Ch32vTargets.forMcu(board.mcu) ?: Ch32vTargets.fallback
+        val ld = File(fun_, "ld/${target.ldName}")
         if (!File(ch32fun, "ch32fun.c").exists() || !ld.exists()) {
             emit("[ERROR] ch32fun or the linker script for ${board.mcu} is missing from this APK (${ch32fun.path}, ${ld.path}).")
             return fail(127, "MISSING_TOOLCHAIN", "ch32fun missing")
@@ -94,6 +100,8 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
             .forEach { it.parentFile?.let { d -> includeDirs.add(d.path) } }
         includeDirs.add(ch32fun.path)
         includeDirs.add(File(fun_, "extralibs").path)
+        // The bare-metal GCC ships no libc headers; ch32fun needs <stdint.h>/<stdio.h> from newlib (bundled copy).
+        File(fun_, "newlib-include").takeIf { it.isDirectory }?.let { includeDirs.add(it.path) }
 
         val flags = compileFlags(board.mcu, board.cpuFreqMhz, includeDirs.toList()) + extraFlags
         val log = StringBuilder()
@@ -102,8 +110,9 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
         // ch32fun.c is built from the bundled library, the rest from the project. One gcc call links everything (LTO).
         val inputs = sources.map { it.path } + File(ch32fun, "ch32fun.c").path
         val elf = File(buildDir, "$projectName.elf").also { it.parentFile?.mkdirs() }
+        val mapFile = File(buildDir, "$projectName.map")
         line("[CC+LD] gcc ${sources.joinToString(" ") { it.name }} + ch32fun.c")
-        val rc = runTool(listOf(gcc.path) + flags + inputs + listOf("-o", elf.path) + linkFlags(ld.path, File(fun_, "misc").path), projectRoot, ::line)
+        val rc = runTool(listOf(gcc.path) + flags + inputs + listOf("-o", elf.path) + linkFlags(ld.path, mapFile.path), projectRoot, ::line)
         if (rc != 0 || !elf.exists()) {
             return Ch32vBuildOutcome(false, if (rc == 0) 1 else rc, if (log.contains("undefined reference")) "LINK_ERROR" else "COMPILE_ERROR",
                 emptyList(), parseDiagnostics(log.toString()), "Build failed")
@@ -121,7 +130,15 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
             line("[ERROR] The build produced an empty or unreadable HEX file.")
             return Ch32vBuildOutcome(false, 1, "NO_ARTIFACT", emptyList(), parseDiagnostics(log.toString()), "Bad HEX")
         }
-        if (size.exists()) runTool(listOf(size.path, elf.path), projectRoot, ::line)
+        val sizeOut = StringBuilder()
+        if (size.exists()) runTool(listOf(size.path, elf.path), projectRoot) { sizeOut.appendLine(it) }
+        val sz = Ch32vReport.parseSize(sizeOut.toString())
+        if (sz != null) Ch32vReport.summary(sz, board.flashKb * 1024L, board.ramKb * 1024L).forEach(::line) else line(sizeOut.toString().trim())
+        if (nm.exists()) {
+            val nmOut = StringBuilder()
+            runTool(listOf(nm.path, "-S", "-C", elf.path), projectRoot) { nmOut.appendLine(it) }
+            Ch32vReport.symbolLines(Ch32vReport.parseSymbols(nmOut.toString())).forEach(::line)
+        }
         line("[IMG] Generated ${hex.name} and ${bin.name} (${image.totalBytes} bytes)")
         val flashLimit = board.flashKb * 1024
         val note = if (image.totalBytes > flashLimit) "Too big: ${image.totalBytes} bytes, flash is $flashLimit" else "Flash payload: ${image.totalBytes} of $flashLimit bytes"
@@ -130,7 +147,7 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
             BuildArtifact(hex.name, hex.absolutePath, "IHEX", hex.length(), image.totalBytes <= flashLimit, note),
             BuildArtifact(bin.name, bin.absolutePath, "BIN", bin.length(), image.totalBytes <= flashLimit, note),
             BuildArtifact(elf.name, elf.absolutePath, "ELF", elf.length(), true, "Debug symbols"),
-        )
+        ) + (if (mapFile.exists()) listOf(BuildArtifact(mapFile.name, mapFile.absolutePath, "MAP", mapFile.length(), true, "Linker map")) else emptyList())
         return Ch32vBuildOutcome(true, 0, null, artifacts, parseDiagnostics(log.toString()), "Built ${hex.name} (${image.totalBytes} bytes)")
     }
 
