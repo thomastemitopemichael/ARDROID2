@@ -99,6 +99,33 @@ jobs:
         run: |
           cd /tmp/ch32fun/minichlink
           CLANG="$N/aarch64-linux-android$API-clang"
+          # ch32fun's hidapi.c is a Linux hidraw/libudev backend (needs libudev.h, which Android lacks). It is only used for
+          # the ESP32-S2 / b003fun HID programmers, so replace it with a stub whose calls fail cleanly. The PC build above
+          # is already done, so changing the checkout here is safe.
+          cat > hidapi.c <<'EOF'
+          /* Android stub for hidapi.c. Keeps the standard includes the real file gave pgm-esp32s2-ch32xx.c. */
+          #include <stdio.h>
+          #include <string.h>
+          #include <strings.h>
+          #include <stdlib.h>
+          #include <stdint.h>
+          #include <locale.h>
+          #include <errno.h>
+          #include <unistd.h>
+          #include <sys/types.h>
+          #include <sys/stat.h>
+          #include <sys/ioctl.h>
+          #include <fcntl.h>
+          #include <poll.h>
+          #include <wchar.h>
+          #include "hidapi.h"
+          int hid_init(void) { return 0; }
+          int hid_exit(void) { return 0; }
+          hid_device * hid_open(unsigned short vendor_id, unsigned short product_id, const wchar_t *serial_number) { (void)vendor_id; (void)product_id; (void)serial_number; return NULL; }
+          void hid_close(hid_device *device) { (void)device; }
+          int hid_send_feature_report(hid_device *device, const unsigned char *data, size_t length) { (void)device; (void)data; (void)length; return -1; }
+          int hid_get_feature_report(hid_device *device, unsigned char *data, size_t length) { (void)device; (void)data; (void)length; return -1; }
+          EOF
           # Reuse the source list from the PC build command: swap the compiler, drop udev, use the static libusb.
           CMD="$(grep -E '(^|[[:space:]])(gcc|cc|clang)[[:space:]]' /tmp/minichlink-build-cmd.txt | grep -E ' -o minichlink' | tail -n 1 || true)"
           if [ -z "$CMD" ]; then
