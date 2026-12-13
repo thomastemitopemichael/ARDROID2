@@ -388,6 +388,19 @@ class UsbSerialManager(private val context: Context) {
         return Result.success(StLinkConnection(dev, conn, iface, inEp, outEp))
     }
 
+    /** Opens a device as-is (no interface claimed) so its file descriptor can be handed to a native tool. */
+    fun openRawConnection(deviceId: Int, accept: (UsbDevice) -> Boolean): Result<android.hardware.usb.UsbDeviceConnection> {
+        val mgr = usbManager ?: return Result.failure(IllegalStateException("UsbManager unavailable on this device"))
+        val dev = mgr.deviceList.values.firstOrNull { it.deviceId == deviceId }
+            ?: return Result.failure(IllegalStateException("Selected USB device disconnected"))
+        if (!accept(dev)) return Result.failure(IllegalStateException("The selected USB device is not a WCH-LinkE (vendor %04X, product %04X).".format(dev.vendorId, dev.productId)))
+        if (!mgr.hasPermission(dev)) {
+            requestPermission(deviceId)
+            return Result.failure(IllegalStateException("USB permission required for the WCH-LinkE. Accept the Android prompt and retry."))
+        }
+        return mgr.openDevice(dev)?.let { Result.success(it) } ?: Result.failure(IllegalStateException("Failed to open the WCH-LinkE USB connection"))
+    }
+
     private fun classifyDriver(dev: UsbDevice): UsbDriverKind = when (dev.vendorId) {
         0x0483 -> UsbDriverKind.ST_LINK
         0x10C4 -> UsbDriverKind.CP210X
