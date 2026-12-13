@@ -136,11 +136,7 @@ class FirmwareUploader(
             PlatformFamily.ARDUINO_AVR -> uploadAvr(board, artifactFile, deviceId, avrBaud, ::emit)
             PlatformFamily.ESP32 -> uploadEsp32(board, artifactFile, allArtifacts, deviceId, flashBaud, espFlashOffset, ::emit)
             PlatformFamily.STM8 -> Stm8SwimUploader(usbManager).upload(board, artifactFile, deviceId, ::emit)
-            PlatformFamily.CH32V -> UploadResult(
-                false,
-                "CH32V upload needs a WCH-LinkE (minichlink), which this version does not support yet. The firmware was built; you can save the .hex/.bin and flash it with another tool.",
-                log.toString(),
-            )
+            PlatformFamily.CH32V -> Ch32vMinichlinkUploader(context, usbManager).upload(board, artifact, allArtifacts, deviceId, ::emit)
         }
     }
 
