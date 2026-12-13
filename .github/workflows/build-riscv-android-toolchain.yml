@@ -20,7 +20,7 @@ jobs:
       API: "24"
       TARGET: riscv32-unknown-elf
       # rv32ec_zicsr/ilp32e is the CH32V003; rv32imac_zicsr/ilp32 covers the bigger CH32V20x/30x parts later.
-      MULTILIB: "rv32ec_zicsr-ilp32e--;rv32imac_zicsr-ilp32--"
+      MULTILIB: "rv32ec_zicsr-ilp32e--;rv32imac_zicsr-ilp32--;rv32imafc_zicsr-ilp32f--"
     steps:
       - name: Install build dependencies
         run: |
@@ -36,22 +36,35 @@ jobs:
           echo "ch32fun commit: $(git rev-parse HEAD)" | tee /tmp/ch32fun-commit.txt
           # Let ch32fun's own build run once with the Ubuntu compiler. This proves the library builds and makes it
           # generate the linker script, so the app never needs Python.
-          touch /tmp/stamp
-          ( cd examples/blink && make PREFIX=riscv64-unknown-elf TARGET_MCU=CH32V003 build V=1 ) 2>&1 | tee /tmp/ch32fun-make.log || true
-          find /tmp/ch32fun -name '*.ld' -newer /tmp/stamp | tee /tmp/generated-ld.txt
-          LD="$(head -n 1 /tmp/generated-ld.txt || true)"
-          if [ -z "$LD" ]; then LD="$(find /tmp/ch32fun/ch32fun -name '*.ld' | head -n 1)"; fi
-          if [ -z "$LD" ]; then
-            echo "::error::No linker script found. ch32fun layout:"; ls -R /tmp/ch32fun/ch32fun | head -50; tail -30 /tmp/ch32fun-make.log; exit 1
-          fi
-          echo "Using linker script: $LD"
           mkdir -p /tmp/ch32pkg/share/ch32fun/ld
-          cp "$LD" /tmp/ch32pkg/share/ch32fun/ld/ch32v003.ld
+          # One make run per chip makes ch32fun generate that chip's linker script. CH32V003 must work; the others are
+          # best effort (a missing one only disables that chip in the app, the log says which).
+          for MCU in CH32V002 CH32V003 CH32V004 CH32V005 CH32V006 CH32V007 CH32V103 CH32V203 CH32V208 CH32V303 CH32V305 CH32V307 CH32X035; do
+            touch /tmp/stamp; sleep 1
+            ( cd examples/blink && make clean >/dev/null 2>&1 || true; make PREFIX=riscv64-unknown-elf TARGET_MCU=$MCU build V=1 ) > /tmp/ch32fun-make-$MCU.log 2>&1 || true
+            LD="$(find /tmp/ch32fun -name '*.ld' -newer /tmp/stamp | head -n 1)"
+            if [ -z "$LD" ] && [ "$MCU" = CH32V003 ]; then LD="$(find /tmp/ch32fun/ch32fun -name '*.ld' | head -n 1)"; fi
+            if [ -n "$LD" ]; then
+              cp "$LD" /tmp/ch32pkg/share/ch32fun/ld/$(echo $MCU | tr A-Z a-z).ld
+              echo "OK   $MCU <- $LD"
+            else
+              echo "::warning::No linker script for $MCU (see ch32fun-make-$MCU.log); that chip will not build in the app"
+            fi
+          done | tee /tmp/generated-ld.txt
+          test -f /tmp/ch32pkg/share/ch32fun/ld/ch32v003.ld || { echo "::error::No CH32V003 linker script"; tail -30 /tmp/ch32fun-make-CH32V003.log; exit 1; }
+          cp /tmp/ch32fun-make-CH32V003.log /tmp/ch32fun-make.log
           cp -r /tmp/ch32fun/ch32fun /tmp/ch32fun/extralibs /tmp/ch32fun/misc /tmp/ch32pkg/share/ch32fun/
+          # The examples shipped with ch32fun (listed in the app's Examples menu). Binaries and build output are dropped.
+          cp -r /tmp/ch32fun/examples /tmp/ch32pkg/share/ch32fun/examples
+          find /tmp/ch32pkg/share/ch32fun/examples \( -name '*.elf' -o -name '*.bin' -o -name '*.hex' -o -name '*.o' -o -name '*.lst' -o -name '*.map' \) -delete
+          # The bare-metal GCC has no libc headers (stdint.h, stdio.h, string.h ...): ship newlib's.
+          test -d /usr/include/newlib || { echo "::error::/usr/include/newlib missing (apt package libnewlib-dev)"; exit 1; }
+          cp -r /usr/include/newlib /tmp/ch32pkg/share/ch32fun/newlib-include
+          test -f /tmp/ch32pkg/share/ch32fun/newlib-include/stdio.h
+          test -f /tmp/ch32pkg/share/ch32fun/newlib-include/stdint.h
           cp /tmp/ch32fun-commit.txt /tmp/ch32pkg/share/ch32fun/COMMIT.txt
           test -f /tmp/ch32pkg/share/ch32fun/ch32fun/ch32fun.c
-          test -f /tmp/ch32pkg/share/ch32fun/misc/libgcc.a || echo "::warning::misc/libgcc.a not found; the cross libgcc will be used"
-
+          
       - name: Download sources
         run: |
           mkdir -p /tmp/src && cd /tmp/src
@@ -83,8 +96,8 @@ jobs:
           ls
           $TARGET-gcc -g -Os -flto -ffunction-sections -fdata-sections -fmessage-length=0 -msmall-data-limit=8 \
             -march=rv32ec_zicsr -mabi=ilp32e -static-libgcc -nostdlib -Wall -DCH32V003=1 -DF_CPU=48000000UL \
-            -I. -I/usr/include/newlib -I$F/ch32fun -I$F/extralibs *.c $F/ch32fun/ch32fun.c -o /tmp/blink.elf \
-            -T $F/ld/ch32v003.ld -Wl,--gc-sections -L$F/misc -lgcc
+            -I. -I$F/newlib-include -I$F/ch32fun -I$F/extralibs *.c $F/ch32fun/ch32fun.c -o /tmp/blink.elf \
+            -T $F/ld/ch32v003.ld -Wl,--gc-sections -Wl,-Map=/tmp/blink.map -lgcc
           $TARGET-objcopy -O ihex /tmp/blink.elf /tmp/blink.hex
           $TARGET-objcopy -O binary /tmp/blink.elf /tmp/blink.bin
           $TARGET-size /tmp/blink.elf
