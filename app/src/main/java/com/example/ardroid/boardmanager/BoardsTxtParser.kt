@@ -149,7 +149,7 @@ object BoardsTxtParser {
             "1200bps CDC Reboot + UF2",
         )
         PlatformFamily.STM8 -> listOf("ST-Link V2 SWIM")
-        PlatformFamily.CH32V -> listOf("WCH-LinkE (minichlink, not supported yet)")
+        PlatformFamily.CH32V -> listOf("WCH-LinkE (minichlink)")
     }
 
     private fun inferUf2Family(family: PlatformFamily, mcu: String): Long = when {

@@ -651,7 +651,7 @@ class BoardRepository(
         buildBoard = mcu.uppercase(),
         buildCore = "",
         buildVariant = "",
-        supportedUploadMethods = listOf("WCH-LinkE (minichlink, not supported yet)"),
+        supportedUploadMethods = listOf("WCH-LinkE (minichlink)"),
         vendorIds = listOf(0x1A86),
         isDefinitionInstalled = true,
     )
