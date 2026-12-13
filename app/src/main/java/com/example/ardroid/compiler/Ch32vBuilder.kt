@@ -32,7 +32,7 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
         /** ch32fun's usual flags for CH32V003 (rv32ec, no libc: ch32fun brings its own startup and printf). */
         fun compileFlags(mcu: String, cpuMhz: Int, includeDirs: List<String>): List<String> = buildList {
             val t = Ch32vTargets.forMcu(mcu) ?: Ch32vTargets.fallback
-            addAll(listOf("-g", "-Os", "-flto", "-ffunction-sections", "-fdata-sections", "-fmessage-length=0", "-msmall-data-limit=8"))
+            addAll(listOf("-g", "-Os", "-ffunction-sections", "-fdata-sections", "-fmessage-length=0", "-msmall-data-limit=8"))
             addAll(listOf("-march=${t.march}", "-mabi=${t.mabi}", "-static-libgcc", "-nostdlib", "-Wall"))
             t.defines.forEach { add("-D$it=1") }                 // -DCH32V003=1 and the family define
             add("-DF_CPU=${cpuMhz}000000UL")
@@ -41,7 +41,8 @@ class Ch32vBuilder(private val root: File, private val tmpDir: File) {
 
         /** The cross-built libgcc of the matching multilib is found by GCC itself; ch32fun's prebuilt one is rv32e only. */
         fun linkFlags(linkerScript: String, mapFile: String? = null): List<String> = buildList {
-            addAll(listOf("-T", linkerScript, "-Wl,--gc-sections"))
+            // No LTO on Android: lto1 / lto-wrapper live outside the APK's executable folder, so the linker plugin is off too.
+            addAll(listOf("-T", linkerScript, "-Wl,--gc-sections", "-fno-use-linker-plugin"))
             if (mapFile != null) add("-Wl,-Map=$mapFile")
             add("-lgcc")
         }
