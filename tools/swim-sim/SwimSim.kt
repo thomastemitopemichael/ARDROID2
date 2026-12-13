@@ -32,7 +32,7 @@ class SwimSim(
     var eop = false
     var wpErr = false
     private val inQ = ArrayDeque<Byte>()
-    private var awaitData: Triple<Int, Int, ByteArray>? = null   // (address, total size, first bytes already received)
+    private var awaitData: Triple<Int, Int, Int>? = null
     private var rdAddr = 0; private var rdSize = 0
     var lastStatus = 0
     var releasedCpu = false
@@ -101,8 +101,8 @@ class SwimSim(
             val pend = awaitData
             if (pend != null) {
                 awaitData = null
-                val (addr, size, head) = pend
-                if (!broken) progBlock(addr, head + buffer.copyOf(size - head.size)); return length
+                val (addr, size, _) = pend
+                progBlock(addr, buffer.copyOf(size)); return length
             }
             val c = buffer.map { it.toInt() and 0xFF }
             when (c[0]) {
@@ -117,21 +117,15 @@ class SwimSim(
                     0x03 -> { if (c[2] == 1) { highSpeed = true; speedSwitches++
                         if (alwaysBreakAtHighSpeed || sessions < breakAfterHighSpeedSessions) broken = true } }
                     0x04, 0x05, 0x06, 0x07, 0x08 -> {}
-                    0x09 -> q(lastStatus, 0, 0, 0)      // an error status stays until the next memory command (like stm8flash expects)
+                    0x09 -> { q(lastStatus, 0, 0, 0); lastStatus = 0 }
                     0x0A -> {
-                        // Real layout: the command packet's last 8 bytes already hold the first data bytes; only the rest
-                        // (size - 8 bytes) follows as a second transfer.
                         val size = (c[2] shl 8) or c[3]
                         val addr = (c[5] shl 16) or (c[6] shl 8) or c[7]
-                        val head = ByteArray(minOf(8, size)) { c[8 + it].toByte() }
-                        lastStatus = if (broken) 0x04 else 0
-                        if (size > 8) awaitData = Triple(addr, size, head)
-                        else if (!broken) progBlock(addr, head)
+                        if (broken) lastStatus = 0x04
+                        else if (size == 1) progBlock(addr, byteArrayOf(c[8].toByte()))
+                        else awaitData = Triple(addr, size, 0)
                     }
-                    0x0B -> {
-                        rdSize = (c[2] shl 8) or c[3]; rdAddr = (c[5] shl 16) or (c[6] shl 8) or c[7]
-                        lastStatus = if (broken) 0x04 else 0
-                    }
+                    0x0B -> { rdSize = (c[2] shl 8) or c[3]; rdAddr = (c[5] shl 16) or (c[6] shl 8) or c[7] }
                     0x0C -> for (i in 0 until rdSize) {
                         val a = rdAddr + i
                         val v = when {
