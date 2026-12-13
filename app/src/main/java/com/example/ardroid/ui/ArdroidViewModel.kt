@@ -887,7 +887,9 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
 
     // --- Examples ---
 
-    private val exampleRepo = com.example.ardroid.examples.ExampleRepository(storage)
+    private val exampleRepo = com.example.ardroid.examples.ExampleRepository(storage) {
+        toolchainManager.bundledRiscvRoot()?.let { java.io.File(it, "share/ch32fun/examples") }
+    }
     private val _exampleGroups = MutableStateFlow<List<com.example.ardroid.examples.ExampleGroup>?>(null)
     val exampleGroups: StateFlow<List<com.example.ardroid.examples.ExampleGroup>?> = _exampleGroups.asStateFlow()
 
@@ -922,8 +924,14 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 board.id,
             )
             val mainRel = created.activeFileRelativePath
-            val primary = files.keys.firstOrNull { it.substringBeforeLast('.').substringAfterLast('/') == example.name && it.endsWith(".ino") }
-                ?: files.keys.firstOrNull { it.endsWith(".ino") || it.endsWith(".pde") }
+            val primary = if (board.family == PlatformFamily.CH32V) {
+                // The C file with main() becomes the project's main.c; the example's funconfig.h replaces the default one.
+                files.entries.firstOrNull { it.key.endsWith(".c") && Regex("""\bint\s+main\s*\(""").containsMatchIn(it.value) }?.key
+                    ?: files.keys.firstOrNull { it.endsWith(".c") }
+            } else {
+                files.keys.firstOrNull { it.substringBeforeLast('.').substringAfterLast('/') == example.name && it.endsWith(".ino") }
+                    ?: files.keys.firstOrNull { it.endsWith(".ino") || it.endsWith(".pde") }
+            }
             files.forEach { (rel, text) ->
                 val target = if (rel == primary) mainRel else if (rel.endsWith(".pde")) rel.removeSuffix(".pde") + ".ino" else rel
                 projectManager.writeFile(created, target, text)
