@@ -154,7 +154,7 @@ fun SerialMonitorScreen(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                usbDevices.forEach { dev ->
+                usbDevices.filter { it.driverKind != com.example.ardroid.core.model.UsbDriverKind.WCH_LINK && it.driverKind != com.example.ardroid.core.model.UsbDriverKind.ST_LINK }.forEach { dev ->
                     val selected = dev.deviceId == selectedDeviceId
                     FilterChip(
                         selected = selected,

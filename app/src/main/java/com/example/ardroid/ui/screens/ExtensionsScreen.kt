@@ -1,5 +1,6 @@
 package com.example.ardroid.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,11 +77,13 @@ fun ExtensionsScreen(
                                         Text("Run bundled tool")
                                     }
                                 "${ExtensionRegistry.CH32V_ID}/tools" ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { onRunTest(ExtensionTestKind.RISCV) }, enabled = !testRunning) { Text("Test RISC-V") }
+                                        Button(onClick = { onRunTest(ExtensionTestKind.MINICHLINK) }, enabled = !testRunning) { Text("Test minichlink") }
                                         Button(onClick = onOpenCh32vTools, modifier = Modifier.testTag("open_ch32v_tools")) { Text("Flash, read and terminal") }
                                     }
                                 "${ExtensionRegistry.STM8_ID}/tools" ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = { onRunTest(ExtensionTestKind.SDCC) }, enabled = !testRunning) { Text("Test SDCC") }
                                         Button(onClick = { onRunTest(ExtensionTestKind.ST_LINK) }, enabled = !testRunning) { Text("Test ST-Link") }
                                         Button(onClick = onOpenStm8Tools, modifier = Modifier.testTag("open_stm8_tools")) { Text("Hex and memory tools") }
