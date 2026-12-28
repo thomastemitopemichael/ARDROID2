@@ -10,6 +10,13 @@ import com.example.ui.theme.ArdroidTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalWindowInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +30,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import com.example.ardroid.ui.ArdroidViewModel
 import com.example.ardroid.ui.screens.Ch32vToolsScreen
+import com.example.ardroid.ui.screens.MarkdownPreview
 import com.example.ardroid.ui.screens.SerialMonitorScreen
 import com.example.ardroid.ui.screens.Stm8ToolsScreen
 
@@ -43,12 +51,28 @@ fun openToolWindow(context: Context, tool: String) {
     )
 }
 
+/** A Markdown file (README) in its own window. Each file gets its own window. */
+fun openMarkdownWindow(context: Context, projectRoot: String, relativePath: String) {
+    val uri = Uri.Builder().scheme("ardroid").authority("tool").appendPath("md")
+        .appendQueryParameter("root", projectRoot)
+        .appendQueryParameter("path", relativePath)
+        .build()
+    context.startActivity(
+        Intent(context, ToolWindowActivity::class.java)
+            .setData(uri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT),
+    )
+}
+
 class ToolWindowActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val vm = sharedViewModel()
         val tool = intent.data?.lastPathSegment
+        val mdRoot = intent.data?.getQueryParameter("root").orEmpty()
+        val mdPath = intent.data?.getQueryParameter("path").orEmpty()
         title = when (tool) {
+            "md" -> mdPath.substringAfterLast('/')
             "serial" -> "Serial Monitor"
             "stm8" -> "ST-Link tools"
             else -> "CH32V tools"
@@ -60,6 +84,7 @@ class ToolWindowActivity : ComponentActivity() {
             CompositionLocalProvider(LocalDensity provides zoomed) { ArdroidTheme(darkTheme = settings.darkTheme) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
                     when (tool) {
+                        "md" -> MarkdownWindow(java.io.File(mdRoot), mdPath, settings.darkTheme)
                         "serial" -> SerialWindow(vm)
                         "stm8" -> Stm8ToolsScreen(controller = vm.stm8Tools)
                         else -> Ch32vToolsScreen(controller = vm.ch32vTools)
@@ -107,5 +132,26 @@ private fun SerialWindow(vm: ArdroidViewModel) {
         onToggleAutoScroll = { v -> vm.viewModelScope.launch { vm.settingsRepo.setSerialAutoScroll(v) } },
         onToggleNewline = { v -> vm.viewModelScope.launch { vm.settingsRepo.setSerialSendNewline(v) } },
         projectName = project?.name,
+    )
+}
+
+@androidx.compose.runtime.Composable
+private fun MarkdownWindow(root: java.io.File, startPath: String, dark: Boolean) {
+    // Links to other Markdown files are followed inside this window.
+    var path by rememberSaveable { mutableStateOf(startPath) }
+    // Read again each time the window gets focus, to pick up edits made in the main window.
+    val focused = LocalWindowInfo.current.isWindowFocused
+    val text by produceState("", path, focused) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { java.io.File(root, path).readText() }.getOrDefault("This file is no longer available.")
+        }
+    }
+    MarkdownPreview(
+        markdown = text,
+        projectRoot = root,
+        relativePath = path,
+        dark = dark,
+        onOpenFile = { linked -> if (linked.substringAfterLast('.').lowercase() in setOf("md", "markdown")) path = linked },
+        modifier = Modifier.fillMaxSize(),
     )
 }
