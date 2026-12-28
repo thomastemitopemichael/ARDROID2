@@ -302,7 +302,6 @@ fun ArdroidApp(
                                     modifier = Modifier.testTag(item.testTag),
                                 )
                             }
-                            }
                         }
                     }
                 },
@@ -330,6 +329,7 @@ fun ArdroidApp(
                                 )
                             }
                         }
+                    }
                     }
 
                     Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
