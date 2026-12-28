@@ -82,6 +82,9 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private val uiCache = application.getSharedPreferences("ui_cache", 0)
+    // Open tabs are remembered per project, so they survive switching projects and app restarts.
+    private val editorSession = application.getSharedPreferences("editor_session", 0)
+    private var openJob: kotlinx.coroutines.Job? = null
     val settings: StateFlow<IdeSettings> = settingsRepo.settingsFlow
         .onEach { uiCache.edit().putInt("scale", it.uiScalePercent).apply() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), IdeSettings(uiScalePercent = uiCache.getInt("scale", 100)))
@@ -213,6 +216,12 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         usbManager.register()
         viewModelScope.launch {
             projectManager.ensureStarterProjectsIfEmpty()
+            val allProjects = projectManager.projectsFlow.first()
+            val lastId = settingsRepo.settingsFlow.first().lastProjectId
+            // Skip if the user has already opened something.
+            if (_activeProject.value == null) {
+                (allProjects.firstOrNull { it.id == lastId } ?: allProjects.firstOrNull())?.let { openProject(it) }
+            }
             boardRepo.loadCachedIndexesAndInstalledBoards()
             libraryRepo.initialize()
             val curSettings = settingsRepo.settingsFlow.first()
@@ -222,11 +231,6 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 curSettings.verifiedToolchains,
             )
             refreshStorageSummary()
-            val allProjects = projectManager.projectsFlow.first()
-            val target = allProjects.firstOrNull { it.id == curSettings.lastProjectId } ?: allProjects.firstOrNull()
-            if (target != null) {
-                openProject(target)
-            }
         }
     }
 
@@ -256,20 +260,63 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
 
     // --- Project Management ---
 
+    private fun rememberTabs() {
+        val id = _activeProject.value?.id ?: return
+        editorSession.edit()
+            .putString("tabs_$id", _openTabs.value.joinToString("\n") { it.relativePath })
+            .putString("active_$id", _activeTabPath.value)
+            .apply()
+    }
+
     fun openProject(project: ProjectEntity) {
-        viewModelScope.launch {
-            _activeProject.value = project
+        val previous = _activeProject.value
+        // Opening the project that is already open must not touch its tabs.
+        if (previous?.id == project.id) {
+            viewModelScope.launch {
+                settingsRepo.setLastProjectId(project.id)
+                _projectFiles.value = projectManager.listProjectFiles(project)
+            }
+            return
+        }
+        // Don't lose unsaved edits of the project being left.
+        val unsaved = _openTabs.value.filter { it.isDirty }
+        if (previous != null && unsaved.isNotEmpty()) {
+            viewModelScope.launch { unsaved.forEach { projectManager.writeFile(previous, it.relativePath, it.content) } }
+        }
+        openJob?.cancel()
+        _openTabs.value = emptyList()
+        _activeTabPath.value = null
+        _activeProject.value = project
+        openJob = viewModelScope.launch {
             settingsRepo.setLastProjectId(project.id)
             val files = projectManager.listProjectFiles(project)
             _projectFiles.value = files
-            val defaultFile = files.firstOrNull { it.relativePath == project.activeFileRelativePath && !it.isDirectory }
-                ?: files.firstOrNull { !it.isDirectory }
-            _openTabs.value = emptyList()
-            _activeTabPath.value = null
-            if (defaultFile != null) {
-                openFileTab(defaultFile.relativePath)
+            val present = files.filter { !it.isDirectory }.map { it.relativePath }
+            val saved = editorSession.getString("tabs_${project.id}", null)?.split('\n')?.filter { it in present }.orEmpty()
+            val paths = saved.ifEmpty {
+                listOfNotNull(present.firstOrNull { it == project.activeFileRelativePath } ?: present.firstOrNull())
             }
+            val active = editorSession.getString("active_${project.id}", null)?.takeIf { it in paths } ?: paths.firstOrNull()
+            val tabs = paths.map { loadTab(project, it) }
+            // Keep anything the user opened while these were loading.
+            _openTabs.value = tabs + _openTabs.value.filter { open -> open.relativePath !in paths }
+            if (_activeTabPath.value == null) _activeTabPath.value = active
+            rememberTabs()
         }
+    }
+
+    private suspend fun loadTab(proj: ProjectEntity, relativePath: String): EditorTab {
+        val text = projectManager.readFile(proj, relativePath)
+        val savedFolds = runCatching {
+            settingsRepo.loadFolds(SettingsRepository.foldKey(proj.id, relativePath))
+        }.getOrDefault(emptySet())
+        return EditorTab(
+            relativePath = relativePath,
+            fileName = relativePath.substringAfterLast('/'),
+            content = text,
+            isDirty = false,
+            collapsedFoldStartLines = savedFolds,
+        )
     }
 
     fun createProject(
@@ -308,17 +355,19 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
     fun deleteProjects(targets: List<ProjectEntity>) {
         if (targets.isEmpty()) return
         viewModelScope.launch {
-            targets.forEach { projectManager.deleteProject(it) }
-            if (targets.any { it.id == _activeProject.value?.id }) {
-                val next = projectManager.projectsFlow.first().firstOrNull()
-                if (next != null) openProject(next)
-                else {
-                    _activeProject.value = null
-                    _projectFiles.value = emptyList()
-                    _openTabs.value = emptyList()
-                    _activeTabPath.value = null
-                }
+            val deletingOpen = targets.any { it.id == _activeProject.value?.id }
+            if (deletingOpen) {
+                openJob?.cancel()
+                _activeProject.value = null
+                _projectFiles.value = emptyList()
+                _openTabs.value = emptyList()
+                _activeTabPath.value = null
             }
+            targets.forEach {
+                projectManager.deleteProject(it)
+                editorSession.edit().remove("tabs_${it.id}").remove("active_${it.id}").apply()
+            }
+            if (deletingOpen) projectManager.projectsFlow.first().firstOrNull()?.let { openProject(it) }
             refreshStorageSummary()
             _snackbarMessage.value = "Deleted " + (targets.singleOrNull()?.name ?: "${targets.size} projects")
         }
@@ -471,25 +520,18 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
 
     fun openFileTab(relativePath: String) {
         val proj = _activeProject.value ?: return
-        val existing = _openTabs.value.firstOrNull { it.relativePath == relativePath }
-        if (existing != null) {
+        if (_openTabs.value.any { it.relativePath == relativePath }) {
             _activeTabPath.value = relativePath
+            rememberTabs()
             return
         }
         viewModelScope.launch {
-            val text = projectManager.readFile(proj, relativePath)
-            val savedFolds = runCatching {
-                settingsRepo.loadFolds(SettingsRepository.foldKey(proj.id, relativePath))
-            }.getOrDefault(emptySet())
-            val tab = EditorTab(
-                relativePath = relativePath,
-                fileName = relativePath.substringAfterLast('/'),
-                content = text,
-                isDirty = false,
-                collapsedFoldStartLines = savedFolds,
-            )
-            _openTabs.value = _openTabs.value + tab
+            val tab = loadTab(proj, relativePath)
+            // The project may have changed, or a second tap may have opened it, while reading.
+            if (_activeProject.value?.id != proj.id) return@launch
+            if (_openTabs.value.none { it.relativePath == relativePath }) _openTabs.value = _openTabs.value + tab
             _activeTabPath.value = relativePath
+            rememberTabs()
         }
     }
 
@@ -504,6 +546,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         if (_activeTabPath.value == relativePath) {
             _activeTabPath.value = remaining.lastOrNull()?.relativePath
         }
+        rememberTabs()
     }
 
     fun updateActiveTabContent(newContent: String, newCursorOffset: Int) {
@@ -631,6 +674,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
             if (_activeTabPath.value == relativePath) {
                 _activeTabPath.value = _openTabs.value.lastOrNull()?.relativePath
             }
+            rememberTabs()
             _projectFiles.value = projectManager.listProjectFiles(proj)
         }
     }
