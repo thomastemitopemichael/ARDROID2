@@ -21,7 +21,13 @@ class OutputFolder(private val context: Context) {
     private val prefs = context.getSharedPreferences("ardroid_output_folder", Context.MODE_PRIVATE)
     private val resolver get() = context.contentResolver
 
-    val treeUri: Uri? get() = prefs.getString("tree", null)?.let { Uri.parse(it) }
+    /** The chosen folder, or null if none is chosen or Android no longer grants us access to it. */
+    val treeUri: Uri? get() {
+        val saved = prefs.getString("tree", null)?.let { Uri.parse(it) } ?: return null
+        return saved.takeIf { uri ->
+            resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission }
+        }
+    }
 
     fun isSet(): Boolean = treeUri != null
 
