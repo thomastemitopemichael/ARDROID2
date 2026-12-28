@@ -138,7 +138,10 @@ class UsbSerialConnection(
     }
 
     fun read(buffer: ByteArray, timeoutMs: Int = 200): Int {
-        val raw = connection.bulkTransfer(readEndpoint, buffer, buffer.size, timeoutMs)
+        // Ask for one USB packet at a time. With a bigger request, a timeout that lands between
+        // two packets makes Android return -1 and throw away the packets already received.
+        val length = minOf(buffer.size, readEndpoint.maxPacketSize)
+        val raw = connection.bulkTransfer(readEndpoint, buffer, length, timeoutMs)
         if (raw <= 0) return raw
         if (driverKind == UsbDriverKind.FTDI) {
             // FTDI puts 2 status bytes at the start of every packet, not just every transfer.
