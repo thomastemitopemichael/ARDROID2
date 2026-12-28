@@ -35,6 +35,13 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
         </activity>
+        <activity
+            android:name=".ToolWindowActivity"
+            android:exported="false"
+            android:documentLaunchMode="intoExisting"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:theme="@style/Theme.MyApplication" />
     </application>
 
 </manifest>
