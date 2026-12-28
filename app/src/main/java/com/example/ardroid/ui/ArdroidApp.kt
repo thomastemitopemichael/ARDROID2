@@ -372,6 +372,7 @@ fun ArdroidApp(
                                         onRenameProject = viewModel::renameProject,
                                         onDuplicateProject = viewModel::duplicateProject,
                                         onDeleteProject = viewModel::deleteProject,
+                                        onDeleteProjects = viewModel::deleteProjects,
                                         onImportZip = viewModel::importProjectFromZip,
                                         zipName = viewModel::displayName,
                                         onExportZip = viewModel::exportActiveProject,
@@ -488,32 +489,37 @@ fun ArdroidApp(
                                     )
                                 }
                                 composable<SerialRoute> {
-                                    SerialMonitorScreen(
-                                        usbDevices = usbDevices,
-                                        selectedDeviceId = selectedUsbDeviceId,
-                                        isConnected = serialConnected,
-                                        isPaused = serialPaused,
-                                        statusMessage = serialStatus,
-                                        messages = serialMessages,
-                                        settings = settings,
-                                        onRefreshDevices = viewModel::refreshUsbDevices,
-                                        onSelectDevice = viewModel::selectUsbDevice,
-                                        onRequestPermission = viewModel::requestUsbPermission,
-                                        onConnect = viewModel::connectSerial,
-                                        onDisconnect = viewModel::disconnectSerial,
-                                        onTogglePause = viewModel.serialMonitor::togglePause,
-                                        onClear = viewModel.serialMonitor::clearOutput,
-                                        onSendText = viewModel::sendSerialText,
-                                        logText = viewModel.serialMonitor::logText,
-                                        onEnding = { viewModel.serialMonitor.lineEnding = it },
-                                        onSetBaudRate = { baud ->
-                                            scope.launch { viewModel.settingsRepo.setSerialBaudRate(baud) }
-                                            viewModel.serialMonitor.setBaudRate(baud)
-                                        },
-                                        onToggleTimestamps = { v -> scope.launch { viewModel.settingsRepo.setSerialShowTimestamps(v) } },
-                                        onToggleAutoScroll = { v -> scope.launch { viewModel.settingsRepo.setSerialAutoScroll(v) } },
-                                        onToggleNewline = { v -> scope.launch { viewModel.settingsRepo.setSerialSendNewline(v) } },
-                                    )
+                                    androidx.compose.foundation.layout.Column {
+                                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                                        androidx.compose.material3.TextButton(onClick = { com.example.openToolWindow(ctx, "serial") }) { androidx.compose.material3.Text("Open in new window") }
+                                        SerialMonitorScreen(
+                                            usbDevices = usbDevices,
+                                            selectedDeviceId = selectedUsbDeviceId,
+                                            isConnected = serialConnected,
+                                            isPaused = serialPaused,
+                                            statusMessage = serialStatus,
+                                            messages = serialMessages,
+                                            settings = settings,
+                                            onRefreshDevices = viewModel::refreshUsbDevices,
+                                            onSelectDevice = viewModel::selectUsbDevice,
+                                            onRequestPermission = viewModel::requestUsbPermission,
+                                            onConnect = viewModel::connectSerial,
+                                            onDisconnect = viewModel::disconnectSerial,
+                                            onTogglePause = viewModel.serialMonitor::togglePause,
+                                            onClear = viewModel.serialMonitor::clearOutput,
+                                            onSendText = viewModel::sendSerialText,
+                                            logText = viewModel.serialMonitor::logText,
+                                            onEnding = { viewModel.serialMonitor.lineEnding = it },
+                                            onSetBaudRate = { baud ->
+                                                scope.launch { viewModel.settingsRepo.setSerialBaudRate(baud) }
+                                                viewModel.serialMonitor.setBaudRate(baud)
+                                            },
+                                            onToggleTimestamps = { v -> scope.launch { viewModel.settingsRepo.setSerialShowTimestamps(v) } },
+                                            onToggleAutoScroll = { v -> scope.launch { viewModel.settingsRepo.setSerialAutoScroll(v) } },
+                                            onToggleNewline = { v -> scope.launch { viewModel.settingsRepo.setSerialSendNewline(v) } },
+                                            projectName = activeProject?.name,
+                                        )
+                                    }
                                 }
                                 composable<ExtensionsRoute> {
                                     ExtensionsScreen(
