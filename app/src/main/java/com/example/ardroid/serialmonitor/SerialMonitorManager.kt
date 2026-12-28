@@ -35,11 +35,22 @@ class SerialMonitorManager(
     var logFile: java.io.File? = null
     var lineEnding = "\r\n"
     fun logText(): String = logFile?.takeIf { it.isFile }?.readText().orEmpty()
+    private var logAtLineStart = true
+    private val logTime = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS ", java.util.Locale.US)
+
+    /** Appends received bytes to the log, putting the date and time in front of every line. */
     private fun record(bytes: ByteArray) {
         runCatching {
             val f = logFile ?: return
             if (f.length() > 8_000_000) f.renameTo(java.io.File(f.path + ".old"))
-            f.appendBytes(bytes)
+            val stamp = logTime.format(java.util.Date()).toByteArray()
+            val out = java.io.ByteArrayOutputStream(bytes.size + stamp.size)
+            for (b in bytes) {
+                if (logAtLineStart) out.write(stamp)
+                out.write(b.toInt())
+                logAtLineStart = b == '\n'.code.toByte()
+            }
+            f.appendBytes(out.toByteArray())
         }
     }
 
@@ -53,6 +64,8 @@ class SerialMonitorManager(
         }
         activeConnection = conn
         _connected.value = true
+        // Don't glue the new session onto a half-received line of the last one.
+        if (!logAtLineStart) record(byteArrayOf('\n'.code.toByte()))
         _statusMessage.value = "Connected @ $baudRate baud (${conn.driverKind.label})"
         appendMessage(SerialMessage(System.currentTimeMillis(), "[CONNECTED] ${conn.device.productName ?: conn.device.deviceName} @ $baudRate baud", isSystemNotice = true))
 
