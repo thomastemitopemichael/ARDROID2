@@ -95,6 +95,59 @@ class OutputFolder(private val context: Context) {
         return count
     }
 
+    // ---------------------------------------------------------------------------------- reading
+
+    data class Entry(val name: String, val uri: Uri, val isDirectory: Boolean)
+
+    /** Folders and files the user put in ARDROID/Libraries/. */
+    fun listLibraries(): List<Entry> {
+        val base = baseDir() ?: error("Output folder is not accessible; choose it again")
+        val root = ensureDir(base, "Libraries") ?: error("Cannot open ARDROID/Libraries")
+        return list(root).sortedBy { it.name.lowercase() }
+    }
+
+    fun open(entry: Entry): java.io.InputStream = resolver.openInputStream(entry.uri) ?: error("Cannot read ${entry.name}")
+
+    fun copyDirectory(entry: Entry, dest: File) {
+        check(dest.isDirectory || dest.mkdirs()) { "Cannot create ${dest.name}" }
+        for (child in list(entry.uri)) {
+            val target = File(dest, child.name)
+            if (child.isDirectory) {
+                if (child.name != ".git") copyDirectory(child, target)
+            } else {
+                open(child).use { input -> target.outputStream().use { input.copyTo(it) } }
+            }
+        }
+    }
+
+    private fun list(parent: Uri): List<Entry> {
+        val tree = treeUri ?: return emptyList()
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
+        val out = mutableListOf<Entry>()
+        resolver.query(
+            children,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            ),
+            null, null, null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1) ?: continue
+                if (name == "." || name == ".." || '/' in name) continue
+                out.add(
+                    Entry(
+                        name,
+                        DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)),
+                        c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
     // ---------------------------------------------------------------------------------- SAF helpers
 
     private fun safe(name: String) = name.replace(Regex("[^A-Za-z0-9_.-]"), "_").ifBlank { "Sketch" }
