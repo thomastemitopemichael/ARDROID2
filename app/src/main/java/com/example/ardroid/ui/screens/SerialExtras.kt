@@ -4,6 +4,7 @@ import androidx.compose.ui.unit.dp
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,7 +19,6 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
     val prefs = remember { context.getSharedPreferences("serial", Context.MODE_PRIVATE) }
     var saved by remember { mutableStateOf(prefs.getString("commands", "") ?: "") }
     var draft by remember { mutableStateOf<String?>(null) }
-    var menu by remember { mutableStateOf(false) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) runCatching {
             context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(logText().toByteArray()) }
@@ -27,21 +27,27 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
     val endings = listOf("CR+LF" to "\r\n", "LF" to "\n", "CR" to "\r")
     var ending by remember { mutableStateOf(prefs.getInt("ending", 0)) }
     LaunchedEffect(ending) { onEnding(endings[ending].second); prefs.edit().putInt("ending", ending).apply() }
+    // Each saved command is its own button: one tap sends it.
+    val commands = saved.lines().filter { it.isNotBlank() }
+    if (commands.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            commands.forEach { cmd ->
+                FilledTonalButton(onClick = { onSend(cmd) }, enabled = canSend) { Text(cmd, maxLines = 1) }
+            }
+        }
+    }
     Row {
         TextButton(onClick = { ending = (ending + 1) % 3 }) { Text(endings[ending].first) }
-        TextButton(onClick = { menu = true }) { Text("Commands") }
-        DropdownMenu(menu, { menu = false }) {
-            saved.lines().filter { it.isNotBlank() }.forEach { cmd ->
-                DropdownMenuItem(text = { Text(cmd) }, enabled = canSend, onClick = { menu = false; onSend(cmd) })
-            }
-            DropdownMenuItem(text = { Text("Edit list...") }, onClick = { menu = false; draft = saved })
-        }
+        TextButton(onClick = { draft = saved }) { Text(if (commands.isEmpty()) "Add command buttons" else "Edit buttons") }
         TextButton(onClick = { save.launch(serialLogName(projectName)) }) { Text("Save log") }
     }
     draft?.let { text ->
         AlertDialog(
             onDismissRequest = { draft = null },
-            title = { Text("Commands, one per line") },
+            title = { Text("One command per line, one button each") },
             text = { OutlinedTextField(text, { draft = it }, Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState()), minLines = 6) },
             confirmButton = { TextButton({ saved = text; prefs.edit().putString("commands", text).apply(); draft = null }) { Text("Save") } },
             dismissButton = { TextButton({ draft = null }) { Text("Cancel") } },

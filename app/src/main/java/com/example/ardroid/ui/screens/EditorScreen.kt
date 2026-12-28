@@ -536,13 +536,27 @@ fun EditorScreen(
                                     }
                                     if (activeTab != null && isMarkdown) {
                                         val path = activeTab.relativePath
-                                        Button(
-                                            onClick = {
-                                                markdownEditing = if (path in markdownEditing) markdownEditing - path else markdownEditing + path
-                                            },
+                                        val windowContext = androidx.compose.ui.platform.LocalContext.current
+                                        Row(
                                             modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Text(if (path in markdownEditing) "Preview" else "Edit")
+                                            Button(
+                                                onClick = {
+                                                    // The window reads the file from disk, so save pending edits first.
+                                                    onSaveAll()
+                                                    com.example.openMarkdownWindow(windowContext, project.rootPath, path)
+                                                },
+                                            ) {
+                                                Text("Open in new window")
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    markdownEditing = if (path in markdownEditing) markdownEditing - path else markdownEditing + path
+                                                },
+                                            ) {
+                                                Text(if (path in markdownEditing) "Preview" else "Edit")
+                                            }
                                         }
                                     }
                             }
@@ -824,8 +838,8 @@ private fun CodeEditorPane(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(editorBg)) {
-        // Autocomplete + Fold Quick Strip
-        if (suggestions.isNotEmpty() || folds.isNotEmpty() || matchingBracket != null) {
+        // Autocomplete + bracket match strip
+        if (suggestions.isNotEmpty() || matchingBracket != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -842,21 +856,6 @@ private fun CodeEditorPane(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary,
                     )
-                }
-                if (folds.isNotEmpty()) {
-                    Icon(
-                        Icons.Default.UnfoldLess,
-                        contentDescription = "Code fold blocks",
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    folds.take(5).forEach { f ->
-                        val collapsed = f.startLine in tab.collapsedFoldStartLines
-                        AssistChip(
-                            onClick = { onToggleFold(f.startLine) },
-                            label = { Text("${if (collapsed) "+" else "-"} L${f.startLine + 1}..${f.endLine + 1}") },
-                        )
-                    }
                 }
                 suggestions.forEach { comp ->
                     AssistChip(
