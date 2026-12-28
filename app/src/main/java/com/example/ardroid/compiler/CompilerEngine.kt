@@ -170,7 +170,20 @@ class CompilerEngine(
                 if (!seenIncludes.add(inc)) continue
                 if (projectIncludeDirs.any { File(it, inc).isFile }) continue
                 val coreLib = coreLibRoots.firstOrNull { libProvides(it, inc) }
-                val installed = if (coreLib == null) installedLibs.firstOrNull { libProvides(File(it.installPath), inc) } else null
+                // Several installed libraries may provide this header: prefer a matching name, then a matching architecture.
+                val providers = installedLibs.filter { libProvides(File(it.installPath), inc) }
+                val header = inc.substringAfterLast('/').substringBeforeLast('.')
+                val best = providers.sortedWith(
+                    compareByDescending<com.example.ardroid.storage.InstalledLibraryEntity> { it.name.replace(' ', '_').equals(header, ignoreCase = true) }
+                        .thenByDescending { lib -> lib.architectures.split(',').any { it.trim() == "*" || it.trim().equals(board.architecture, ignoreCase = true) } }
+                        .thenBy { it.name.lowercase() },
+                ).firstOrNull()
+                val installed = if (coreLib == null) best else null
+                val ignored = providers.filter { it != installed }.map { "${it.name} v${it.version}" }
+                if (ignored.isNotEmpty()) {
+                    val used = installed?.let { "${it.name} v${it.version}" } ?: "${coreLib?.name} (board core)"
+                    emit("[WARN] Library conflict for <$inc>: using $used, ignoring ${ignored.joinToString()}")
+                }
                 val libRoot = coreLib ?: installed?.let { File(it.installPath) } ?: continue
                 if (!matchedLibRoots.add(libRoot)) continue
                 val srcDir = libSrcDir(libRoot)
