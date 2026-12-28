@@ -32,6 +32,17 @@ class SerialMonitorManager(
     private val _statusMessage = MutableStateFlow<String?>("Disconnected")
     val statusMessageFlow: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    var logFile: java.io.File? = null
+    var lineEnding = "\r\n"
+    fun logText(): String = logFile?.takeIf { it.isFile }?.readText().orEmpty()
+    private fun record(bytes: ByteArray) {
+        runCatching {
+            val f = logFile ?: return
+            if (f.length() > 8_000_000) f.renameTo(java.io.File(f.path + ".old"))
+            f.appendBytes(bytes)
+        }
+    }
+
     fun connect(deviceId: Int, baudRate: Int, scope: CoroutineScope) {
         disconnect()
         val res = usbManager.openConnection(deviceId, baudRate)
@@ -46,40 +57,44 @@ class SerialMonitorManager(
         appendMessage(SerialMessage(System.currentTimeMillis(), "[CONNECTED] ${conn.device.productName ?: conn.device.deviceName} @ $baudRate baud", isSystemNotice = true))
 
         readerJob = scope.launch(Dispatchers.IO) {
-            val buf = ByteArray(1024)
-            val lineBuffer = StringBuilder()
-            try {
-                while (isActive && _connected.value) {
-                    val n = conn.read(buf, 150)
-                    if (n > 0) {
-                        val chunk = String(buf, 0, n, Charsets.UTF_8)
-                        if (!_paused.value) {
-                            lineBuffer.append(chunk)
-                            var nlIdx = lineBuffer.indexOf("\n")
-                            while (nlIdx >= 0) {
-                                val line = lineBuffer.substring(0, nlIdx).trimEnd('\r')
-                                lineBuffer.delete(0, nlIdx + 1)
-                                appendMessage(SerialMessage(System.currentTimeMillis(), line))
-                                nlIdx = lineBuffer.indexOf("\n")
-                            }
-                            if (lineBuffer.length > 512) {
-                                appendMessage(SerialMessage(System.currentTimeMillis(), lineBuffer.toString()))
-                                lineBuffer.clear()
-                            }
+            val buf = ByteArray(4096)
+            val line = java.io.ByteArrayOutputStream()
+            var lastRx = 0L
+            fun emit() {
+                val t = line.toString("UTF-8").trimEnd('\r')
+                line.reset()
+                if (!_paused.value) appendMessage(SerialMessage(System.currentTimeMillis(), t))
+            }
+            // Dedicated pump: USB is drained even while the screen is busy drawing.
+            val rx = kotlinx.coroutines.channels.Channel<ByteArray>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val pump = launch(Dispatchers.IO) {
+                try {
+                    while (isActive && _connected.value) {
+                        val n = conn.read(buf, 50)
+                        if (n > 0) rx.trySend(buf.copyOf(n))
+                        else if (n < 0) {
+                            if (!usbManager.isAttached(conn.device.deviceName)) break
+                            delay(1)
                         }
-                    } else if (n < 0) {
-                        // bulkTransfer also returns -1 on a quiet-line timeout,
-                        // so only stop if the board has really gone.
-                        if (!usbManager.isAttached(conn.device.deviceName)) break
-                        delay(10)
+                    }
+                } finally { rx.close() }
+            }
+            try {
+                while (true) {
+                    val got = kotlinx.coroutines.withTimeoutOrNull(200) { rx.receiveCatching() }
+                    if (got == null) { if (line.size() > 0) emit(); continue }
+                    val chunk = got.getOrNull() ?: break
+                    record(chunk)
+                    for (b in chunk) {
+                        if (b == '\n'.code.toByte()) emit()
+                        else { line.write(b.toInt()); if (line.size() >= 512) emit() }
                     }
                 }
+                pump.join()
             } catch (t: Throwable) {
                 appendMessage(SerialMessage(System.currentTimeMillis(), "[USB I/O ERROR] ${t.message}", isSystemNotice = true))
             } finally {
-                if (lineBuffer.isNotEmpty()) {
-                    appendMessage(SerialMessage(System.currentTimeMillis(), lineBuffer.toString()))
-                }
+                if (line.size() > 0) emit()
                 // An old reader must not close a newer connection.
                 if (activeConnection === conn) disconnect()
             }
@@ -88,7 +103,7 @@ class SerialMonitorManager(
 
     fun sendText(text: String, appendNewline: Boolean) {
         val conn = activeConnection ?: return
-        val payload = if (appendNewline) "$text\r\n" else text
+        val payload = if (appendNewline) text + lineEnding else text
         runCatching {
             conn.write(payload.toByteArray(Charsets.UTF_8))
             appendMessage(SerialMessage(System.currentTimeMillis(), "> $text", isOutgoing = true))
@@ -130,6 +145,6 @@ class SerialMonitorManager(
     }
 
     private fun appendMessage(msg: SerialMessage) {
-        _messages.update { it.takeLast(799) + msg }
+        _messages.update { it.takeLast(1999) + msg }
     }
 }
