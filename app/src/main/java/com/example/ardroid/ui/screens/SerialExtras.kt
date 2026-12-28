@@ -13,7 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 
 @Composable
-fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> String, onEnding: (String) -> Unit) {
+fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> String, onEnding: (String) -> Unit, projectName: String? = null) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("serial", Context.MODE_PRIVATE) }
     var saved by remember { mutableStateOf(prefs.getString("commands", "") ?: "") }
@@ -36,7 +36,7 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
             }
             DropdownMenuItem(text = { Text("Edit list...") }, onClick = { menu = false; draft = saved })
         }
-        TextButton(onClick = { save.launch("serial_log.txt") }) { Text("Save log") }
+        TextButton(onClick = { save.launch(serialLogName(projectName)) }) { Text("Save log") }
     }
     draft?.let { text ->
         AlertDialog(
@@ -47,4 +47,11 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
             dismissButton = { TextButton({ draft = null }) { Text("Cancel") } },
         )
     }
+}
+
+/** e.g. "Blink_serial_2026-12-28_22-32-05.txt", or "serial_..." when no project is open. */
+private fun serialLogName(projectName: String?): String {
+    val project = projectName.orEmpty().replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+    val time = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).format(java.util.Date())
+    return (if (project.isEmpty()) "" else "${project}_") + "serial_$time.txt"
 }

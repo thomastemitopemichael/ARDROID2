@@ -76,6 +76,7 @@ fun SerialMonitorScreen(
     onToggleTimestamps: (Boolean) -> Unit,
     onToggleAutoScroll: (Boolean) -> Unit,
     onToggleNewline: (Boolean) -> Unit,
+    projectName: String? = null,
 ) {
     val baudRates = listOf(9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
     var showBaudMenu by remember { mutableStateOf(false) }
@@ -223,7 +224,7 @@ fun SerialMonitorScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        SerialExtras(isConnected, onSendText, logText, onEnding)
+        SerialExtras(isConnected, onSendText, logText, onEnding, projectName)
 
         // Serial Output Terminal
         LazyColumn(

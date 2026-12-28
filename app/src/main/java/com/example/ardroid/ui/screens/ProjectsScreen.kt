@@ -18,8 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Code
@@ -35,10 +38,12 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +73,13 @@ import com.example.ardroid.core.model.ProjectBuildSystem
 import com.example.ardroid.core.model.StorageSummary
 import com.example.ardroid.storage.ProjectEntity
 import com.example.ardroid.storage.WorkspaceStorageManager
+import java.text.DateFormat
+import java.util.Date
+
+private enum class ProjectSort(val label: String) { RECENT("Recent"), NAME("Name"), CONTROLLER("Controller") }
+
+private fun familyName(stored: String): String =
+    PlatformFamily.entries.firstOrNull { it.name == stored }?.shortTag ?: stored
 
 @Composable
 fun ProjectsScreen(
@@ -79,6 +92,7 @@ fun ProjectsScreen(
     onRenameProject: (ProjectEntity, String) -> Unit,
     onDuplicateProject: (ProjectEntity) -> Unit,
     onDeleteProject: (ProjectEntity) -> Unit,
+    onDeleteProjects: (List<ProjectEntity>) -> Unit,
     onImportZip: (String, Uri, String?) -> Unit,
     zipName: (Uri) -> String,
     onExportZip: (Uri) -> Unit,
@@ -89,6 +103,12 @@ fun ProjectsScreen(
     var renameTarget by remember { mutableStateOf<ProjectEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<ProjectEntity?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortMode by rememberSaveable { mutableStateOf(ProjectSort.RECENT) }
+    var familyFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+    val selected = projects.filter { it.id in selectedIds }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -194,122 +214,212 @@ fun ProjectsScreen(
                 }
             }
         } else {
-            LazyColumn(
+            // Ignore a saved filter once no project of that controller is left.
+            val activeFilter = familyFilter?.takeIf { f -> projects.any { it.platformFamily == f } }
+            val familyCounts = projects.groupingBy { it.platformFamily }.eachCount().toList().sortedBy { familyName(it.first) }
+            val matching = projects.filter { p ->
+                (activeFilter == null || p.platformFamily == activeFilter) &&
+                    (query.isBlank() || p.name.contains(query.trim(), ignoreCase = true) ||
+                        boards.firstOrNull { it.id == p.targetBoardId }?.name?.contains(query.trim(), ignoreCase = true) == true)
+            }
+            // One untitled section, or one section per controller type.
+            val sections: List<Pair<String?, List<ProjectEntity>>> = when (sortMode) {
+                ProjectSort.RECENT -> listOf(null to matching.sortedByDescending { it.updatedAt })
+                ProjectSort.NAME -> listOf(null to matching.sortedBy { it.name.lowercase() })
+                ProjectSort.CONTROLLER -> matching.sortedByDescending { it.updatedAt }
+                    .groupBy { familyName(it.platformFamily) }
+                    .toSortedMap()
+                    .map { (family, list) -> family to list }
+            }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search by project or board") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = activeFilter == null,
+                    onClick = { familyFilter = null },
+                    label = { Text("All (${projects.size})") },
+                )
+                familyCounts.forEach { (family, count) ->
+                    FilterChip(
+                        selected = activeFilter == family,
+                        onClick = { familyFilter = family },
+                        label = { Text("${familyName(family)} ($count)") },
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text("Sort:", style = MaterialTheme.typography.labelMedium)
+                ProjectSort.entries.forEach { mode ->
+                    FilterChip(selected = sortMode == mode, onClick = { sortMode = mode }, label = { Text(mode.label) })
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (selected.isEmpty()) "Tick projects to delete several" else "${selected.size} selected",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { selectedIds = selectedIds + matching.map { it.id } },
+                    enabled = matching.any { it.id !in selectedIds },
+                ) { Text("Select all") }
+                if (selected.isNotEmpty()) {
+                    TextButton(onClick = { selectedIds = emptySet() }) { Text("Cancel") }
+                    Button(onClick = { confirmBulkDelete = true }) { Text("Delete (${selected.size})") }
+                }
+            }
+
+            if (matching.isEmpty()) {
+                Text("No projects match.", style = MaterialTheme.typography.bodyMedium)
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 320.dp),
                 contentPadding = PaddingValues(bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(projects, key = { it.id }) { proj ->
-                    val isSelected = activeProject?.id == proj.id
-                    val boardName = boards.firstOrNull { it.id == proj.targetBoardId }?.name ?: proj.targetBoardId
-                    val buildSystem = runCatching { ProjectBuildSystem.valueOf(proj.buildSystem).label }
-                        .getOrDefault(proj.buildSystem)
+                sections.forEach { (title, list) ->
+                    if (title != null) {
+                        item(key = "header:$title", span = { GridItemSpan(maxLineSpan) }) {
+                            Text("$title (${list.size})", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    items(list, key = { it.id }) { proj ->
+                        val isSelected = activeProject?.id == proj.id
+                        val boardName = boards.firstOrNull { it.id == proj.targetBoardId }?.name ?: proj.targetBoardId
+                        val buildSystem = runCatching { ProjectBuildSystem.valueOf(proj.buildSystem).label }
+                            .getOrDefault(proj.buildSystem)
 
-                    Card(
-                        onClick = {
-                            onOpenProject(proj)
-                            onNavigateToEditor()
-                        },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        ),
-                        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("project_card_${proj.name}"),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                        val toggle = {
+                            selectedIds = if (proj.id in selectedIds) selectedIds - proj.id else selectedIds + proj.id
+                        }
+
+                        Card(
+                            // While selecting, tapping a card ticks it instead of opening it.
+                            onClick = {
+                                if (selected.isEmpty()) {
+                                    onOpenProject(proj)
+                                    onNavigateToEditor()
+                                } else {
+                                    toggle()
+                                }
+                            },
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            ),
+                            border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("project_card_${proj.name}"),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Code,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column {
+                                            Text(
+                                                text = proj.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "$buildSystem • ${proj.activeFileRelativePath} • edited ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(proj.updatedAt))}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Checkbox(checked = proj.id in selectedIds, onCheckedChange = { toggle() })
+                                    if (isSelected) {
+                                        AssistChip(
+                                            onClick = onNavigateToEditor,
+                                            label = { Text("Active") },
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.height(8.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Icon(
-                                        Icons.Default.Code,
+                                        Icons.Default.Memory,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.secondary,
                                     )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = proj.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "$buildSystem • ${proj.activeFileRelativePath}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                if (isSelected) {
-                                    AssistChip(
-                                        onClick = onNavigateToEditor,
-                                        label = { Text("Active") },
+                                    Text(
+                                        text = boardName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.secondary,
                                     )
                                 }
-                            }
 
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Memory,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                )
-                                Text(
-                                    text = boardName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                )
-                            }
-
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        onOpenProject(proj)
-                                        onNavigateToEditor()
-                                    },
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Open in Editor")
-                                }
-                                Row {
-                                    IconButton(onClick = { renameTarget = proj }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Rename project")
-                                    }
-                                    IconButton(onClick = { onDuplicateProject(proj) }) {
-                                        Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate project")
-                                    }
-                                    IconButton(
+                                    FilledTonalButton(
                                         onClick = {
                                             onOpenProject(proj)
-                                            exportLauncher.launch("${proj.name}.zip")
+                                            onNavigateToEditor()
                                         },
                                     ) {
-                                        Icon(Icons.Default.Download, contentDescription = "Export project ZIP")
+                                        Text("Open in Editor")
                                     }
-                                    IconButton(onClick = { deleteTarget = proj }) {
-                                        Icon(
-                                            Icons.Default.Delete,
-                                            contentDescription = "Delete project",
-                                            tint = MaterialTheme.colorScheme.error,
-                                        )
+                                    Row {
+                                        IconButton(onClick = { renameTarget = proj }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Rename project")
+                                        }
+                                        IconButton(onClick = { onDuplicateProject(proj) }) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate project")
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                onOpenProject(proj)
+                                                exportLauncher.launch("${proj.name}.zip")
+                                            },
+                                        ) {
+                                            Icon(Icons.Default.Download, contentDescription = "Export project ZIP")
+                                        }
+                                        IconButton(onClick = { deleteTarget = proj }) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "Delete project",
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -375,6 +485,31 @@ fun ProjectsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (confirmBulkDelete && selected.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text("Delete ${selected.size} project(s)?") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Their source files will be permanently removed from the app:")
+                    selected.forEach { Text("• ${it.name}") }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onDeleteProjects(selected)
+                    selectedIds = emptySet()
+                    confirmBulkDelete = false
+                }) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") }
             },
         )
     }

@@ -319,7 +319,24 @@ fun EditorScreen(
                         )
                     }
 
-                    Spacer(Modifier.weight(1f))
+                    // Landscape has room to spare: show the common actions instead of hiding them in the menu.
+                    if (LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.End) {
+                            @Composable
+                            fun action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+                                IconButton(onClick = onClick, enabled = enabled) { Icon(icon, contentDescription = label) }
+                            }
+                            action(Icons.AutoMirrored.Filled.Undo, "Undo", activeTab?.undoStack?.isNotEmpty() == true) { onUndo() }
+                            action(Icons.AutoMirrored.Filled.Redo, "Redo", activeTab?.redoStack?.isNotEmpty() == true) { onRedo() }
+                            action(Icons.Default.Save, "Save all") { onSaveAll() }
+                            action(Icons.Default.FindReplace, "Find and replace") { showSearchBar = !showSearchBar }
+                            action(Icons.Default.Keyboard, "Code keyboard") { showKeyboard = !showKeyboard }
+                            action(Icons.Default.Tune, "Board options") { onOpenBoardOptions() }
+                            action(Icons.Default.MenuBook, "Examples") { onOpenExamples() }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
 
                     // Compile / Stop
                     if (isBuilding) {
@@ -473,90 +490,92 @@ fun EditorScreen(
             val isWideTablet = maxWidth >= 820.dp
             val totalH = maxHeight.value
             Column(modifier = Modifier.fillMaxSize()) {
-                if (!(consoleVisible && consoleExpanded)) {
-                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        if (isWideTablet && showExplorerPane) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.width(230.dp).fillMaxHeight(),
-                            ) {
-                                FileExplorerPane(
-                                    projectName = project.name,
-                                    files = files,
-                                    activeFile = activeTabPath,
-                                    onSelectFile = onOpenTab,
-                                    onNewFile = { showNewFileDialog = false },
-                                    onNewFolder = { showNewFileDialog = true },
-                                    onDeleteFile = onDeleteFile,
-                                )
-                            }
-                            HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
+                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (isWideTablet && showExplorerPane) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.width(230.dp).fillMaxHeight(),
+                        ) {
+                            FileExplorerPane(
+                                projectName = project.name,
+                                files = files,
+                                activeFile = activeTabPath,
+                                onSelectFile = onOpenTab,
+                                onNewFile = { showNewFileDialog = false },
+                                onNewFolder = { showNewFileDialog = true },
+                                onDeleteFile = onDeleteFile,
+                            )
                         }
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            val isMarkdown = activeTab != null &&
-                                activeTab.fileName.substringAfterLast('.').lowercase() in setOf("md", "markdown")
-                            if (activeTab != null && isMarkdown && activeTab.relativePath !in markdownEditing) {
-                                MarkdownPreview(
-                                    markdown = activeTab.content,
-                                    projectRoot = java.io.File(project.rootPath),
-                                    relativePath = activeTab.relativePath,
-                                    dark = settings.darkTheme,
-                                    onOpenFile = onOpenTab,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                CodeEditorPane(
-                                    tab = activeTab,
-                                    settings = settings,
-                                    onUpdateCode = onUpdateCode,
-                                    onToggleFold = onToggleFold,
-                                    keyQueue = keyQueue,
-                                    suppressSystemKeyboard = showKeyboard && (hideSystemKeyboard || kbPinned),
-                                    onUndo = onUndo,
-                                    onRedo = onRedo,
-                                )
-                            }
-                            if (activeTab != null && isMarkdown) {
-                                val path = activeTab.relativePath
-                                Button(
-                                    onClick = {
-                                        markdownEditing = if (path in markdownEditing) markdownEditing - path else markdownEditing + path
-                                    },
-                                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-                                ) {
-                                    Text(if (path in markdownEditing) "Preview" else "Edit")
-                                }
-                            }
-                        }
+                        HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
                     }
-                }
+                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        if (!(consoleVisible && consoleExpanded)) {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    val isMarkdown = activeTab != null &&
+                                        activeTab.fileName.substringAfterLast('.').lowercase() in setOf("md", "markdown")
+                                    if (activeTab != null && isMarkdown && activeTab.relativePath !in markdownEditing) {
+                                        MarkdownPreview(
+                                            markdown = activeTab.content,
+                                            projectRoot = java.io.File(project.rootPath),
+                                            relativePath = activeTab.relativePath,
+                                            dark = settings.darkTheme,
+                                            onOpenFile = onOpenTab,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        CodeEditorPane(
+                                            tab = activeTab,
+                                            settings = settings,
+                                            onUpdateCode = onUpdateCode,
+                                            onToggleFold = onToggleFold,
+                                            keyQueue = keyQueue,
+                                            suppressSystemKeyboard = showKeyboard && (hideSystemKeyboard || kbPinned),
+                                            onUndo = onUndo,
+                                            onRedo = onRedo,
+                                        )
+                                    }
+                                    if (activeTab != null && isMarkdown) {
+                                        val path = activeTab.relativePath
+                                        Button(
+                                            onClick = {
+                                                markdownEditing = if (path in markdownEditing) markdownEditing - path else markdownEditing + path
+                                            },
+                                            modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                                        ) {
+                                            Text(if (path in markdownEditing) "Preview" else "Edit")
+                                        }
+                                    }
+                            }
+                        }
 
-                if (consoleVisible) {
-                    ConsoleResizeHandle(
-                        onDragDp = { dy -> consoleHeightDp = (consoleHeightDp - dy).coerceIn(90f, (totalH - 90f).coerceAtLeast(120f)) },
-                        onDoubleTap = { consoleExpanded = !consoleExpanded },
-                    )
-                    Box(
-                        modifier = (if (consoleExpanded) Modifier.weight(1f) else Modifier.height(minOf(consoleHeightDp, maxOf(90f, totalH * 0.45f)).dp))
-                            .fillMaxWidth(),
-                    ) {
-                        BuildConsolePane(
-                            liveLog = liveBuildLog,
-                            buildResult = lastBuildResult,
-                            expanded = consoleExpanded,
-                            onToggleExpand = { consoleExpanded = !consoleExpanded },
-                            onClose = { consoleVisible = false; consoleExpanded = false },
-                            exportItems = exportItems,
-                            onExport = onExport,
-                            onClear = onClearOutput,
-                            onDiagnosticClick = { file, _ ->
-                                val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
-                                if (match != null) {
-                                    onOpenTab(match.relativePath)
-                                    consoleExpanded = false
+                                if (consoleVisible) {
+                                    ConsoleResizeHandle(
+                                        onDragDp = { dy -> consoleHeightDp = (consoleHeightDp - dy).coerceIn(90f, (totalH - 90f).coerceAtLeast(120f)) },
+                                        onDoubleTap = { consoleExpanded = !consoleExpanded },
+                                    )
+                                    Box(
+                                        modifier = (if (consoleExpanded) Modifier.weight(1f) else Modifier.height(minOf(consoleHeightDp, maxOf(90f, totalH * 0.45f)).dp))
+                                            .fillMaxWidth(),
+                                    ) {
+                                        BuildConsolePane(
+                                            liveLog = liveBuildLog,
+                                            buildResult = lastBuildResult,
+                                            expanded = consoleExpanded,
+                                            onToggleExpand = { consoleExpanded = !consoleExpanded },
+                                            onClose = { consoleVisible = false; consoleExpanded = false },
+                                            exportItems = exportItems,
+                                            onExport = onExport,
+                                            onClear = onClearOutput,
+                                            onDiagnosticClick = { file, _ ->
+                                                val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
+                                                if (match != null) {
+                                                    onOpenTab(match.relativePath)
+                                                    consoleExpanded = false
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
-                            },
-                        )
                     }
                 }
 
@@ -574,21 +593,6 @@ fun EditorScreen(
                             Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (isWideTablet && showExplorerPane) "Hide files" else "Files (${files.size})")
-                        }
-                        if (androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
-                            android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                        ) {
-                            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
-                                listOf(
-                                    Triple(Icons.AutoMirrored.Filled.Undo, "Undo", onUndo),
-                                    Triple(Icons.AutoMirrored.Filled.Redo, "Redo", onRedo),
-                                    Triple(Icons.Default.Save, "Save all", onSaveAll),
-                                    Triple(Icons.Default.PlayArrow, "Compile", onCompile),
-                                    Triple(Icons.Default.MenuBook, "Examples", onOpenExamples),
-                                ).forEach { (icon, label, action) ->
-                                    IconButton(onClick = action) { Icon(icon, contentDescription = label) }
-                                }
-                            }
                         }
                         TextButton(
                             onClick = { consoleVisible = !consoleVisible; if (!consoleVisible) consoleExpanded = false },
