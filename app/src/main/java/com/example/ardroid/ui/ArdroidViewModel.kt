@@ -644,7 +644,17 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
     fun setOutputFolder(uri: Uri?) {
         outputFolder.setTree(uri)
         _outputFolderLabel.value = outputFolder.label()
-        _snackbarMessage.value = if (uri == null) "Output folder removed" else "Output folder: ${outputFolder.label()}/ARDROID"
+        _snackbarMessage.value = when {
+            uri == null -> "Output folder removed"
+            !outputFolder.isSet() -> "Android did not grant access to that folder; choose another one"
+            else -> "Output folder: ${outputFolder.label()}/ARDROID"
+        }
+    }
+
+    /** Copies installed libraries to the output folder. A failure here must not fail the install itself. */
+    private suspend fun mirrorLibraries(): Boolean {
+        if (!outputFolder.isSet()) return true
+        return withContext(Dispatchers.IO) { runCatching { outputFolder.saveLibraries(storage.librariesDir) }.isSuccess }
     }
 
     /** Copies the current sketch into the output folder. */
@@ -653,11 +663,13 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         if (!outputFolder.isSet()) { _snackbarMessage.value = "Choose an output folder first (\u22EE menu)"; return }
         saveAllOpenTabs()
         viewModelScope.launch {
-            val n = withContext(Dispatchers.IO) {
-                _openTabs.value.filter { it.isDirty }.forEach { projectManager.writeFile(proj, it.relativePath, it.content) }
-                outputFolder.saveSketch(proj.name, File(proj.rootPath))
-            }
-            _snackbarMessage.value = "Saved $n file(s) to ${outputFolder.label()}/ARDROID/Sketches/${proj.name}"
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    _openTabs.value.filter { it.isDirty }.forEach { projectManager.writeFile(proj, it.relativePath, it.content) }
+                    outputFolder.saveSketch(proj.name, File(proj.rootPath))
+                }
+            }.onSuccess { _snackbarMessage.value = "Saved $it file(s) to ${outputFolder.label()}/ARDROID/Sketches/${proj.name}" }
+                .onFailure { _snackbarMessage.value = "Save to output folder failed: ${it.message}" }
         }
     }
 
@@ -665,10 +677,11 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             runCatching {
                 val app = getApplication<Application>()
-                val lib = app.contentResolver.openInputStream(uri)!!.use { libraryRepo.installZip(displayName(uri), it) }
-                if (outputFolder.isSet()) withContext(Dispatchers.IO) { outputFolder.saveLibraries(storage.librariesDir) }
-                lib
-            }.onSuccess { _snackbarMessage.value = "Added ${it.name}" }
+                app.contentResolver.openInputStream(uri)!!.use { libraryRepo.installZip(displayName(uri), it) }
+            }.onSuccess {
+                val copied = mirrorLibraries()
+                _snackbarMessage.value = "Added ${it.name}" + if (copied) "" else " (copy to output folder failed)"
+            }
                 .onFailure { _snackbarMessage.value = "Add ZIP failed: ${it.message}" }
         }
     }
@@ -705,8 +718,9 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         if (!outputFolder.isSet()) { _snackbarMessage.value = "Choose an output folder first (\u22EE menu)"; return }
         viewModelScope.launch {
             _snackbarMessage.value = "Copying libraries ..."
-            val n = withContext(Dispatchers.IO) { outputFolder.saveLibraries(storage.librariesDir) }
-            _snackbarMessage.value = "Copied $n librar${if (n == 1) "y" else "ies"} to ${outputFolder.label()}/ARDROID/Libraries"
+            runCatching { withContext(Dispatchers.IO) { outputFolder.saveLibraries(storage.librariesDir) } }
+                .onSuccess { n -> _snackbarMessage.value = "Copied $n librar${if (n == 1) "y" else "ies"} to ${outputFolder.label()}/ARDROID/Libraries" }
+                .onFailure { _snackbarMessage.value = "Copying libraries failed: ${it.message}" }
         }
     }
 
@@ -1148,9 +1162,9 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
             _packageTaskStatus.value = null
             libraryRepo.searchLocalIndex("")
             refreshStorageSummary()
-            if (res.isSuccess && outputFolder.isSet()) withContext(Dispatchers.IO) { outputFolder.saveLibraries(storage.librariesDir) }
+            val copied = !res.isSuccess || mirrorLibraries()
             res.onSuccess {
-                _snackbarMessage.value = "Installed ${it.name} v${it.version}"
+                _snackbarMessage.value = "Installed ${it.name} v${it.version}" + if (copied) "" else " (copy to output folder failed)"
             }.onFailure {
                 _snackbarMessage.value = it.message ?: "Library install failed"
             }
