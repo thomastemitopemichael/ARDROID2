@@ -6,6 +6,7 @@ import com.example.ardroid.boardmanager.PackageIndexParser
 import com.example.ardroid.core.model.LibraryInfo
 import com.example.ardroid.storage.InstalledLibraryDao
 import com.example.ardroid.storage.InstalledLibraryEntity
+import com.example.ardroid.storage.OutputFolder
 import com.example.ardroid.storage.WorkspaceStorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -274,6 +275,96 @@ class LibraryRepository(
             tmpZip.delete()
             Result.failure(t)
         }
+    }
+
+    suspend fun installZip(fileName: String, input: java.io.InputStream): InstalledLibraryEntity = withContext(Dispatchers.IO) {
+        installArchive(fileName, input, skipInstalled = false)!!
+    }
+
+    data class FolderImport(val added: List<String>, val skipped: List<String>, val failed: List<String>)
+
+    /**
+     * Installs libraries the user copied by hand into <output folder>/ARDROID/Libraries (folders or .zip files).
+     * Libraries that are already installed are left untouched.
+     */
+    suspend fun importFromFolder(folder: OutputFolder, onProgress: (String) -> Unit): FolderImport = withContext(Dispatchers.IO) {
+        val added = mutableListOf<String>()
+        val skipped = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        for (entry in folder.listLibraries()) {
+            val isZip = !entry.isDirectory && entry.name.endsWith(".zip", ignoreCase = true)
+            if (!entry.isDirectory && !isZip) continue
+            val tmp = File(storage.tempCacheDir, "import_library")
+            try {
+                if (entry.isDirectory && entry.name.lowercase() in installedKeys()) {
+                    skipped.add(entry.name)
+                    continue
+                }
+                check(storage.hasMinimumFreeSpace()) { "Low storage space" }
+                onProgress("Importing ${entry.name}...")
+                val result = if (isZip) {
+                    folder.open(entry).use { installArchive(entry.name, it, skipInstalled = true) }
+                } else {
+                    tmp.deleteRecursively()
+                    folder.copyDirectory(entry, tmp)
+                    installDirectory(tmp, entry.name, skipInstalled = true)
+                }
+                if (result == null) skipped.add(entry.name) else added.add(result.name)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failed.add("${entry.name} (${t.message})")
+            } finally {
+                tmp.deleteRecursively()
+            }
+        }
+        FolderImport(added, skipped, failed)
+    }
+
+    /** Lower-case library names and folder names under librariesDir that are already taken. */
+    private suspend fun installedKeys(): Set<String> = installedLibraryDao.getAll().flatMap { lib ->
+        val folderName = File(lib.installPath).relativeToOrNull(storage.librariesDir)?.invariantSeparatorsPath?.substringBefore('/')
+        listOfNotNull(lib.name.lowercase(), folderName?.lowercase())
+    }.toSet()
+
+    private fun safeFolderName(name: String) = name.replace(Regex("[^A-Za-z0-9_\\-.]"), "_").trim('.')
+
+    private suspend fun installArchive(fileName: String, input: java.io.InputStream, skipInstalled: Boolean): InstalledLibraryEntity? {
+        val base = safeFolderName(fileName.replace(Regex("\\.zip$", RegexOption.IGNORE_CASE), "")).ifEmpty { "Library" }
+        val tmp = File(storage.tempCacheDir, "zip_$base").apply { deleteRecursively() }
+        try {
+            storage.unzipStreamToDirectory(input, tmp)
+            return installDirectory(tmp, base, skipInstalled)
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    /** Copies an unpacked library into librariesDir. Returns null if it was skipped as already installed. */
+    private suspend fun installDirectory(source: File, fallbackName: String, skipInstalled: Boolean): InstalledLibraryEntity? {
+        var root = source
+        while (true) {
+            val kids = root.listFiles()?.filter { it.name != "__MACOSX" && !it.name.startsWith(".") }.orEmpty()
+            if (kids.size == 1 && kids[0].isDirectory && kids[0].name != "src") root = kids[0] else break
+        }
+        require(root.walkTopDown().any { it.extension.lowercase() in setOf("h", "hpp") }) { "No header files found" }
+        val props = File(root, "library.properties").takeIf { it.isFile }?.let { parseLibraryProperties(it.readText()) }.orEmpty()
+        val name = props["name"]?.takeIf { it.isNotBlank() } ?: fallbackName
+        val folderName = safeFolderName(name).ifEmpty { safeFolderName(fallbackName).ifEmpty { "Library" } }
+        if (skipInstalled) {
+            val keys = installedKeys()
+            if (name.lowercase() in keys || folderName.lowercase() in keys) return null
+        }
+        val dest = File(storage.librariesDir, folderName)
+        dest.deleteRecursively()
+        root.copyRecursively(dest)
+        return InstalledLibraryEntity(
+            libraryId = "zip:$name", name = name, version = props["version"] ?: "local",
+            author = props["author"] ?: "", license = "Check LICENSE file",
+            architectures = props["architectures"] ?: "*", dependencies = props["depends"] ?: "",
+            installPath = dest.absolutePath, isGitHubSource = false, repositoryUrl = "",
+            sizeBytes = storage.directorySize(dest),
+        ).also { installedLibraryDao.upsert(it) }
     }
 
     suspend fun removeLibrary(library: InstalledLibraryEntity) = withContext(Dispatchers.IO) {
