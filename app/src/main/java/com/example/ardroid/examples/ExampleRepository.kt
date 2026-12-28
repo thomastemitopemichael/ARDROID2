@@ -71,6 +71,10 @@ class ExampleRepository(
         return groups.filter { it.items.isNotEmpty() }
     }
 
+    /** The examples of one installed library, whatever board is selected. */
+    fun forLibrary(libraryDir: File): List<ExampleGroup> =
+        scanLibraries(libraryDir, "Library: ", maxDepth = 3).filter { it.items.isNotEmpty() }
+
     /** Finds `<lib>/examples/<Name>/<Name>.ino` and `<lib>/examples/<Name>.ino`. */
     private fun scanLibraries(root: File, prefix: String, maxDepth: Int): List<ExampleGroup> {
         if (!root.isDirectory) return emptyList()
