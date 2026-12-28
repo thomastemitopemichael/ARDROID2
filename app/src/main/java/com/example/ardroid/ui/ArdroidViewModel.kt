@@ -1,5 +1,8 @@
 package com.example.ardroid.ui
 
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import com.example.ardroid.stm8.Stm8Device
 import android.app.Application
 import android.net.Uri
@@ -74,10 +77,14 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
     )
     val usbManager = UsbSerialManager(application)
     val uploader = FirmwareUploader(application, usbManager)
-    val serialMonitor = SerialMonitorManager(usbManager)
+    val serialMonitor = SerialMonitorManager(usbManager).also {
+        it.logFile = java.io.File(application.getExternalFilesDir(null) ?: application.filesDir, "serial.log")
+    }
 
+    private val uiCache = application.getSharedPreferences("ui_cache", 0)
     val settings: StateFlow<IdeSettings> = settingsRepo.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), IdeSettings())
+        .onEach { uiCache.edit().putInt("scale", it.uiScalePercent).apply() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), IdeSettings(uiScalePercent = uiCache.getInt("scale", 100)))
 
     val projects: StateFlow<List<ProjectEntity>> = projectManager.projectsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -380,10 +387,17 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectProjectBoard(board: BoardSpec) {
         val proj = _activeProject.value ?: return
+        if (_isBuilding.value || _isUploading.value) {
+            _snackbarMessage.value = "Wait for the build or upload to finish before changing the board"
+            return
+        }
         viewModelScope.launch {
             val updated = projectManager.updateTargetBoard(proj, board.id, board.family)
             _activeProject.value = updated
-            _snackbarMessage.value = "Target board: ${board.name}"
+            // Firmware built for the previous board must never be uploaded to the new one.
+            if (proj.targetBoardId != board.id) _lastBuildResult.value = null
+            val warning = withContext(Dispatchers.IO) { projectManager.missingSourceWarning(updated) }
+            _snackbarMessage.value = "Target board: ${board.name}" + (warning?.let { ". $it" } ?: "")
         }
     }
 
@@ -427,21 +441,28 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun importProjectFromZip(name: String, uri: Uri) {
+    fun importProjectFromZip(name: String, uri: Uri, boardId: String?) {
         viewModelScope.launch {
             runCatching {
                 getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                    projectManager.importProjectZip(name, input)
+                    projectManager.importProjectZip(name, input, boardId)
                 } ?: error("Cannot open source ZIP")
             }.onSuccess { imported ->
                 openProject(imported)
                 refreshStorageSummary()
-                _snackbarMessage.value = "Imported ${imported.name}"
+                val boardName = boardRepo.getBoardById(imported.targetBoardId)?.name ?: imported.targetBoardId
+                _snackbarMessage.value = "Imported ${imported.name} for $boardName"
             }.onFailure {
                 _snackbarMessage.value = "Import failed: ${it.message}"
             }
         }
     }
+
+    /** Installed library name -> other installed libraries that provide the same header. */
+    val libraryConflicts: StateFlow<Map<String, List<String>>> = libraryRepo.installedLibrariesFlow
+        .map { libs -> com.example.ardroid.librarymanager.LibraryConflicts.find(libs.map { it.name to java.io.File(it.installPath) }) }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     // --- Editor & File Operations ---
 
@@ -640,6 +661,46 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun addLibraryZip(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val app = getApplication<Application>()
+                val lib = app.contentResolver.openInputStream(uri)!!.use { libraryRepo.installZip(displayName(uri), it) }
+                if (outputFolder.isSet()) withContext(Dispatchers.IO) { outputFolder.saveLibraries(storage.librariesDir) }
+                lib
+            }.onSuccess { _snackbarMessage.value = "Added ${it.name}" }
+                .onFailure { _snackbarMessage.value = "Add ZIP failed: ${it.message}" }
+        }
+    }
+
+    fun displayName(uri: Uri): String = getApplication<Application>().contentResolver
+        .query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Imported.zip"
+
+    fun importLibrariesFromOutputFolder() {
+        if (!outputFolder.isSet()) { _snackbarMessage.value = "Choose an output folder first (\u22EE menu)"; return }
+        if (importingLibraries) return
+        importingLibraries = true
+        viewModelScope.launch {
+            runCatching { libraryRepo.importFromFolder(outputFolder) { _snackbarMessage.value = it } }
+                .onSuccess { r ->
+                    _snackbarMessage.value = buildString {
+                        if (r.added.isEmpty() && r.skipped.isEmpty() && r.failed.isEmpty()) {
+                            append("Nothing found in ${outputFolder.label()}/ARDROID/Libraries")
+                        } else {
+                            append("Imported ${r.added.size}, already installed ${r.skipped.size}")
+                            if (r.failed.isNotEmpty()) append(", failed: ${r.failed.joinToString()}")
+                        }
+                    }
+                    refreshStorageSummary()
+                }
+                .onFailure { _snackbarMessage.value = "Library import failed: ${it.message}" }
+            importingLibraries = false
+        }
+    }
+
+    private var importingLibraries = false
+
     fun exportLibrariesToOutputFolder() {
         if (!outputFolder.isSet()) { _snackbarMessage.value = "Choose an output folder first (\u22EE menu)"; return }
         viewModelScope.launch {
@@ -650,6 +711,12 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Removes every stored build so the next Compile starts from scratch. */
+    fun clearBuildOutput() {
+        _liveBuildLog.value = ""
+        // Keep the result itself: export and flashing still need its binaries.
+        _lastBuildResult.value = _lastBuildResult.value?.copy(diagnostics = emptyList())
+    }
+
     fun clearBuildCache() {
         viewModelScope.launch {
             val freed = withContext(Dispatchers.IO) { buildCache.clear() }
@@ -1081,6 +1148,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
             _packageTaskStatus.value = null
             libraryRepo.searchLocalIndex("")
             refreshStorageSummary()
+            if (res.isSuccess && outputFolder.isSet()) withContext(Dispatchers.IO) { outputFolder.saveLibraries(storage.librariesDir) }
             res.onSuccess {
                 _snackbarMessage.value = "Installed ${it.name} v${it.version}"
             }.onFailure {

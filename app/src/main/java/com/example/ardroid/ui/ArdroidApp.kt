@@ -1,5 +1,6 @@
 package com.example.ardroid.ui
 
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -116,6 +117,7 @@ fun ArdroidApp(
     val boardPackages by viewModel.boardPackages.collectAsStateWithLifecycle()
     val esp32MissingChipLibs by viewModel.esp32MissingChipLibs.collectAsStateWithLifecycle()
     val installedLibraries by viewModel.installedLibraries.collectAsStateWithLifecycle()
+    val libraryConflicts by viewModel.libraryConflicts.collectAsStateWithLifecycle()
     val arduinoLibs by viewModel.librarySearchResults.collectAsStateWithLifecycle()
     val gitHubLibs by viewModel.gitHubResults.collectAsStateWithLifecycle()
     val libraryIndexCached by viewModel.libraryIndexCached.collectAsStateWithLifecycle()
@@ -300,6 +302,7 @@ fun ArdroidApp(
                                     modifier = Modifier.testTag(item.testTag),
                                 )
                             }
+                            }
                         }
                     }
                 },
@@ -313,6 +316,9 @@ fun ArdroidApp(
                         NavigationRail(
                             modifier = Modifier.fillMaxHeight(),
                         ) {
+                            androidx.compose.foundation.layout.Column(
+                                Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                            ) {
                             allNavItems.forEach { item ->
                                 val selected = currentDest?.hasRoute(item.route::class) == true
                                 NavigationRailItem(
@@ -367,6 +373,7 @@ fun ArdroidApp(
                                         onDuplicateProject = viewModel::duplicateProject,
                                         onDeleteProject = viewModel::deleteProject,
                                         onImportZip = viewModel::importProjectFromZip,
+                                        zipName = viewModel::displayName,
                                         onExportZip = viewModel::exportActiveProject,
                                         onNavigateToEditor = { navigateTo(EditorRoute) },
                                         enabledExtensions = settings.enabledExtensions,
@@ -386,6 +393,7 @@ fun ArdroidApp(
                                         isUploading = isUploading,
                                         uploadProgress = uploadProgress,
                                         liveBuildLog = liveBuildLog,
+                                        onClearOutput = viewModel::clearBuildOutput,
                                         lastBuildResult = lastBuildResult,
                                         exportItems = remember(lastBuildResult, activeProject) { viewModel.computeExportItems() },
                                         onExport = { item, uri -> viewModel.exportBinaryTo(item, uri) },
@@ -447,6 +455,7 @@ fun ArdroidApp(
                                 }
                                 composable<LibrariesRoute> {
                                     LibrariesScreen(
+                                        onAddZip = viewModel::addLibraryZip,
                                         installedLibraries = installedLibraries,
                                         arduinoSearchResults = arduinoLibs,
                                         gitHubResults = gitHubLibs,
@@ -459,6 +468,8 @@ fun ArdroidApp(
                                         onSearchGitHub = viewModel::searchGitHubLibraries,
                                         onInstallLibrary = viewModel::installLibrary,
                                         onRemoveLibrary = viewModel::removeLibrary,
+                                        onImportFromFolder = viewModel::importLibrariesFromOutputFolder,
+                                        conflicts = libraryConflicts,
                                     )
                                 }
                                 composable<ToolchainsRoute> {
@@ -493,6 +504,8 @@ fun ArdroidApp(
                                         onTogglePause = viewModel.serialMonitor::togglePause,
                                         onClear = viewModel.serialMonitor::clearOutput,
                                         onSendText = viewModel::sendSerialText,
+                                        logText = viewModel.serialMonitor::logText,
+                                        onEnding = { viewModel.serialMonitor.lineEnding = it },
                                         onSetBaudRate = { baud ->
                                             scope.launch { viewModel.settingsRepo.setSerialBaudRate(baud) }
                                             viewModel.serialMonitor.setBaudRate(baud)
@@ -515,10 +528,18 @@ fun ArdroidApp(
                                     )
                                 }
                                 composable<Stm8ToolsRoute> {
-                                    Stm8ToolsScreen(controller = viewModel.stm8Tools)
+                                    androidx.compose.foundation.layout.Column {
+                                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                                        androidx.compose.material3.TextButton(onClick = { com.example.openToolWindow(ctx, "stm8") }) { androidx.compose.material3.Text("Open in new window") }
+                                        Stm8ToolsScreen(controller = viewModel.stm8Tools)
+                                    }
                                 }
                                 composable<Ch32vToolsRoute> {
-                                    Ch32vToolsScreen(controller = viewModel.ch32vTools)
+                                    androidx.compose.foundation.layout.Column {
+                                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                                        androidx.compose.material3.TextButton(onClick = { com.example.openToolWindow(ctx, "ch32v") }) { androidx.compose.material3.Text("Open in new window") }
+                                        Ch32vToolsScreen(controller = viewModel.ch32vTools)
+                                    }
                                 }
                                 composable<Stm8DebugRoute> {
                                     Stm8DebugScreen(controller = viewModel.stm8Debug)
