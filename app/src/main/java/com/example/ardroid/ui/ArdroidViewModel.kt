@@ -1031,10 +1031,48 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissExamples() { _exampleGroups.value = null }
 
+    // --- Examples of one library, opened from the Library Manager ---
+    private val _libraryExamples =
+        MutableStateFlow<Pair<InstalledLibraryEntity, List<com.example.ardroid.examples.ExampleGroup>>?>(null)
+    val libraryExamples = _libraryExamples.asStateFlow()
+
+    fun openLibraryExamples(library: InstalledLibraryEntity) {
+        viewModelScope.launch {
+            val groups = withContext(Dispatchers.IO) { exampleRepo.forLibrary(java.io.File(library.installPath)) }
+            if (groups.isEmpty()) _snackbarMessage.value = "${library.name} has no examples"
+            else _libraryExamples.value = library to groups
+        }
+    }
+
+    fun dismissLibraryExamples() { _libraryExamples.value = null }
+
+    /**
+     * Opens a library example as a new project. Keeps the current board if the library supports it, otherwise
+     * picks one that does (Uno first). Returns false if no Arduino board fits.
+     */
+    fun openLibraryExample(example: com.example.ardroid.examples.ExampleSketch): Boolean {
+        val library = _libraryExamples.value?.first ?: return false
+        _libraryExamples.value = null
+        val archs = library.architectures.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        // Library examples are Arduino sketches, which the plain C (STM8, CH32V) projects can't build.
+        fun fits(b: BoardSpec) = b.family != PlatformFamily.STM8 && b.family != PlatformFamily.CH32V &&
+            (archs.isEmpty() || "*" in archs || b.architecture.lowercase() in archs)
+        val current = _activeProject.value?.let { boardRepo.getBoardById(it.targetBoardId) }
+        val board = current?.takeIf { fits(it) }
+            ?: boards.value.firstOrNull { it.id == "arduino:avr:uno" && fits(it) }
+            ?: boards.value.firstOrNull { fits(it) }
+        if (board == null) {
+            _snackbarMessage.value = "No installed board supports ${library.name} (${library.architectures})"
+            return false
+        }
+        openExample(example, board)
+        return true
+    }
+
     /** Creates a new project for the active board that contains the example's files, and opens it. */
-    fun openExample(example: com.example.ardroid.examples.ExampleSketch) {
+    fun openExample(example: com.example.ardroid.examples.ExampleSketch, onBoard: BoardSpec? = null) {
         val proj = _activeProject.value
-        val board = proj?.let { boardRepo.getBoardById(it.targetBoardId) } ?: boards.value.firstOrNull() ?: return
+        val board = onBoard ?: proj?.let { boardRepo.getBoardById(it.targetBoardId) } ?: boards.value.firstOrNull() ?: return
         _exampleGroups.value = null
         viewModelScope.launch {
             val files = withContext(Dispatchers.IO) { example.files() }

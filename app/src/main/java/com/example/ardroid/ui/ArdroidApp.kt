@@ -471,7 +471,16 @@ fun ArdroidApp(
                                         onRemoveLibrary = viewModel::removeLibrary,
                                         onImportFromFolder = viewModel::importLibrariesFromOutputFolder,
                                         conflicts = libraryConflicts,
+                                        onShowExamples = viewModel::openLibraryExamples,
                                     )
+                                    val libraryExamples by viewModel.libraryExamples.collectAsStateWithLifecycle()
+                                    libraryExamples?.let { (_, groups) ->
+                                        com.example.ardroid.ui.screens.ExamplesDialog(
+                                            groups = groups,
+                                            onPick = { if (viewModel.openLibraryExample(it)) navigateTo(EditorRoute) },
+                                            onDismiss = viewModel::dismissLibraryExamples,
+                                        )
+                                    }
                                 }
                                 composable<ToolchainsRoute> {
                                     ToolchainsScreen(
