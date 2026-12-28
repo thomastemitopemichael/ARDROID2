@@ -303,10 +303,13 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun deleteProject(project: ProjectEntity) {
+    fun deleteProject(project: ProjectEntity) = deleteProjects(listOf(project))
+
+    fun deleteProjects(targets: List<ProjectEntity>) {
+        if (targets.isEmpty()) return
         viewModelScope.launch {
-            projectManager.deleteProject(project)
-            if (_activeProject.value?.id == project.id) {
+            targets.forEach { projectManager.deleteProject(it) }
+            if (targets.any { it.id == _activeProject.value?.id }) {
                 val next = projectManager.projectsFlow.first().firstOrNull()
                 if (next != null) openProject(next)
                 else {
@@ -317,7 +320,7 @@ class ArdroidViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             refreshStorageSummary()
-            _snackbarMessage.value = "Deleted ${project.name}"
+            _snackbarMessage.value = "Deleted " + (targets.singleOrNull()?.name ?: "${targets.size} projects")
         }
     }
 
