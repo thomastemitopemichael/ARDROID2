@@ -19,6 +19,7 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
     val prefs = remember { context.getSharedPreferences("serial", Context.MODE_PRIVATE) }
     var saved by remember { mutableStateOf(prefs.getString("commands", "") ?: "") }
     var draft by remember { mutableStateOf<String?>(null) }
+    var logName by remember { mutableStateOf<String?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) runCatching {
             context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(logText().toByteArray()) }
@@ -42,7 +43,21 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
     Row {
         TextButton(onClick = { ending = (ending + 1) % 3 }) { Text(endings[ending].first) }
         TextButton(onClick = { draft = saved }) { Text(if (commands.isEmpty()) "Add command buttons" else "Edit buttons") }
-        TextButton(onClick = { save.launch(serialLogName(projectName)) }) { Text("Save log") }
+        TextButton(onClick = { logName = serialLogName(projectName).removeSuffix(".txt") }) { Text("Save log") }
+    }
+    logName?.let { name ->
+        AlertDialog(
+            onDismissRequest = { logName = null },
+            title = { Text("Name the log") },
+            text = { OutlinedTextField(name, { logName = it }, Modifier.fillMaxWidth(), singleLine = true, suffix = { Text(".txt") }) },
+            confirmButton = {
+                TextButton(
+                    onClick = { logName = null; save.launch(safeFileName(name) + ".txt") },
+                    enabled = name.isNotBlank(),
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton({ logName = null }) { Text("Cancel") } },
+        )
     }
     draft?.let { text ->
         AlertDialog(
@@ -57,7 +72,9 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
 
 /** e.g. "Blink_serial_2026-12-28_22-32-05.txt", or "serial_..." when no project is open. */
 private fun serialLogName(projectName: String?): String {
-    val project = projectName.orEmpty().replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+    val project = safeFileName(projectName.orEmpty())
     val time = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).format(java.util.Date())
     return (if (project.isEmpty()) "" else "${project}_") + "serial_$time.txt"
 }
+
+private fun safeFileName(name: String) = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()

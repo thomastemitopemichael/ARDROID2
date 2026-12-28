@@ -61,6 +61,7 @@ fun LibrariesScreen(
     onRemoveLibrary: (InstalledLibraryEntity) -> Unit,
     onImportFromFolder: () -> Unit,
     conflicts: Map<String, List<String>>,
+    onShowExamples: (InstalledLibraryEntity) -> Unit = {},
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
@@ -195,10 +196,13 @@ fun LibrariesScreen(
                                         Text("Dependencies: ${lib.dependencies}", style = MaterialTheme.typography.labelSmall)
                                     }
                                     Spacer(Modifier.height(8.dp))
-                                    OutlinedButton(onClick = { onRemoveLibrary(lib) }) {
-                                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Remove")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { onShowExamples(lib) }) { Text("Examples") }
+                                        OutlinedButton(onClick = { onRemoveLibrary(lib) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Remove")
+                                        }
                                     }
                                 }
                             }
