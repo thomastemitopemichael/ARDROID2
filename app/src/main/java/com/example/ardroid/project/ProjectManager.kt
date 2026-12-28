@@ -346,11 +346,34 @@ class ProjectManager(
             val updated = project.copy(
                 targetBoardId = boardId,
                 platformFamily = family.name,
+                buildSystem = buildSystemFor(family, project.buildSystem).name,
                 updatedAt = System.currentTimeMillis(),
             )
             projectDao.upsert(updated)
             updated
         }
+
+    private fun buildSystemFor(family: PlatformFamily, current: String): ProjectBuildSystem = when (family) {
+        PlatformFamily.STM8 -> ProjectBuildSystem.SDCC_C
+        PlatformFamily.CH32V -> ProjectBuildSystem.CH32FUN_C
+        PlatformFamily.ESP32 ->
+            if (current == ProjectBuildSystem.ESP_IDF_CMAKE.name) ProjectBuildSystem.ESP_IDF_CMAKE else ProjectBuildSystem.ARDUINO_SKETCH
+        PlatformFamily.RP_PICO, PlatformFamily.RP_PICO2 ->
+            if (current == ProjectBuildSystem.PICO_SDK_CMAKE.name) ProjectBuildSystem.PICO_SDK_CMAKE else ProjectBuildSystem.ARDUINO_SKETCH
+        PlatformFamily.ARDUINO_AVR -> ProjectBuildSystem.ARDUINO_SKETCH
+    }
+
+    /** Changing board does not convert source code; say so when the new build system has nothing to compile. */
+    fun missingSourceWarning(project: ProjectEntity): String? {
+        val files = File(project.rootPath).walkTopDown().filter { it.isFile }.map { it.extension.lowercase() }.toSet()
+        return when (project.buildSystem) {
+            ProjectBuildSystem.SDCC_C.name, ProjectBuildSystem.CH32FUN_C.name ->
+                if ("c" !in files) "This board needs .c source files; .ino sketches are not converted" else null
+            ProjectBuildSystem.ARDUINO_SKETCH.name ->
+                if ("ino" !in files && "cpp" !in files) "This board needs an .ino or .cpp file" else null
+            else -> null
+        }
+    }
 
     suspend fun updateCustomBuildFlags(project: ProjectEntity, flags: String): ProjectEntity =
         withContext(Dispatchers.IO) {
@@ -436,7 +459,7 @@ class ProjectManager(
         storage.zipDirectoryToStream(File(project.rootPath), outputStream)
     }
 
-    suspend fun importProjectZip(name: String, inputStream: InputStream): ProjectEntity =
+    suspend fun importProjectZip(name: String, inputStream: InputStream, boardOverride: String? = null): ProjectEntity =
         withContext(Dispatchers.IO) {
             val clean = name.trim().replace(Regex("[^A-Za-z0-9_\\-]"), "_").ifEmpty { "Imported" }
             val id = "${clean}_${UUID.randomUUID().toString().take(6)}"
@@ -464,11 +487,23 @@ class ProjectManager(
             val ch32vText = allFiles.filter { it.name == "funconfig.h" || it.name.equals("Makefile", true) }.joinToString("\n") { it.readText() }
             val ch32vBoardId = "ch32v:ch32fun:" + (com.example.ardroid.compiler.Ch32vTargets.all
                 .firstOrNull { t -> Regex(t.family, RegexOption.IGNORE_CASE).containsMatchIn(ch32vText) }?.prefix ?: "ch32v003f4p6")
+            val looksStm8 = !looksCh32v && allFiles.none { it.extension.lowercase() in setOf("ino", "cpp") } &&
+                allFiles.filter { it.extension.lowercase() in setOf("c", "h") }.take(80).any {
+                    Regex("""#\s*include\s*[<"]stm8\w*\.h[>"]|\b__interrupt\b|ARDROID STM8""").containsMatchIn(it.readText().take(20_000))
+                }
+            val stm8Text = allFiles.filter { it.extension.lowercase() in setOf("c", "h") || it.name.equals("Makefile", true) }
+                .take(80).joinToString("\n") { it.readText().take(20_000) }.lowercase()
+            val stm8BoardId = "stm8:sdcc:" + when {
+                "stm8s105" in stm8Text -> "stm8s105k4"
+                "stm8s003" in stm8Text -> "stm8s003f3"
+                else -> "stm8s103f3"
+            }
             val firstSource = allFiles.firstOrNull { it.extension.equals("ino", true) }
                 ?: allFiles.firstOrNull { it.name.equals("main.cpp", true) }
                 ?: allFiles.firstOrNull { it.extension.lowercase() == "cpp" }
                 ?: allFiles.firstOrNull { it.extension.lowercase() in sourceExts }
-            val mainC = if (looksCh32v) allFiles.firstOrNull { it.extension.equals("c", true) && Regex("""\bint\s+main\s*\(""").containsMatchIn(it.readText()) } else null
+            val wantsC = looksCh32v || looksStm8 || boardOverride?.substringBefore(':') in setOf("ch32v", "stm8")
+            val mainC = if (wantsC) allFiles.firstOrNull { it.extension.equals("c", true) && Regex("""\b(int|void)\s+main\s*\(""").containsMatchIn(it.readText()) } else null
             val relMain = (mainC ?: firstSource)?.canonicalPath
                 ?.removePrefix(projectRoot.canonicalPath)
                 ?.trimStart(File.separatorChar)
@@ -494,19 +529,36 @@ class ProjectManager(
             val (family, buildSystem, boardId) = when {
                 looksCh32v && !hasPicoCmake && !hasEspIdfCmake ->
                     Triple(PlatformFamily.CH32V, ProjectBuildSystem.CH32FUN_C, ch32vBoardId)
+                looksStm8 && !hasPicoCmake && !hasEspIdfCmake ->
+                    Triple(PlatformFamily.STM8, ProjectBuildSystem.SDCC_C, stm8BoardId)
                 hasPicoCmake -> Triple(PlatformFamily.RP_PICO, ProjectBuildSystem.PICO_SDK_CMAKE, "rp2040:rp2040:rpipico")
                 hasEspIdfCmake -> Triple(PlatformFamily.ESP32, ProjectBuildSystem.ESP_IDF_CMAKE, esp32BoardId)
                 looksEsp32 -> Triple(PlatformFamily.ESP32, ProjectBuildSystem.ARDUINO_SKETCH, esp32BoardId)
                 else -> Triple(PlatformFamily.ARDUINO_AVR, ProjectBuildSystem.ARDUINO_SKETCH, "arduino:avr:uno")
             }
 
+            val chosenFamily = when (boardOverride?.substringBefore(':')) {
+                "arduino" -> PlatformFamily.ARDUINO_AVR
+                "esp32" -> PlatformFamily.ESP32
+                "rp2040" -> PlatformFamily.RP_PICO
+                "ch32v" -> PlatformFamily.CH32V
+                "stm8" -> PlatformFamily.STM8
+                else -> family
+            }
+            val chosenSystem = when {
+                chosenFamily == family -> buildSystem
+                chosenFamily == PlatformFamily.CH32V -> ProjectBuildSystem.CH32FUN_C
+                chosenFamily == PlatformFamily.STM8 -> ProjectBuildSystem.SDCC_C
+                else -> ProjectBuildSystem.ARDUINO_SKETCH
+            }
+
             val entity = ProjectEntity(
                 id = id,
                 name = clean,
                 rootPath = projectRoot.absolutePath,
-                platformFamily = family.name,
-                buildSystem = buildSystem.name,
-                targetBoardId = boardId,
+                platformFamily = chosenFamily.name,
+                buildSystem = chosenSystem.name,
+                targetBoardId = boardOverride ?: boardId,
                 activeFileRelativePath = relMain,
             )
             projectDao.upsert(entity)
