@@ -141,9 +141,14 @@ class UsbSerialConnection(
         val raw = connection.bulkTransfer(readEndpoint, buffer, buffer.size, timeoutMs)
         if (raw <= 0) return raw
         if (driverKind == UsbDriverKind.FTDI) {
-            if (raw <= 2) return 0
-            System.arraycopy(buffer, 2, buffer, 0, raw - 2)
-            return raw - 2
+            // FTDI puts 2 status bytes at the start of every packet, not just every transfer.
+            val size = readEndpoint.maxPacketSize
+            var out = 0
+            for (start in 0 until raw step size) {
+                val len = minOf(size, raw - start) - 2
+                if (len > 0) { System.arraycopy(buffer, start + 2, buffer, out, len); out += len }
+            }
+            return out
         }
         return raw
     }
