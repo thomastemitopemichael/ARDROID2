@@ -46,6 +46,7 @@ import com.example.ardroid.storage.WorkspaceStorageManager
 
 @Composable
 fun LibrariesScreen(
+    onAddZip: (android.net.Uri) -> Unit,
     installedLibraries: List<InstalledLibraryEntity>,
     arduinoSearchResults: List<LibraryInfo>,
     gitHubResults: List<LibraryInfo>,
@@ -58,6 +59,8 @@ fun LibrariesScreen(
     onSearchGitHub: (String) -> Unit,
     onInstallLibrary: (LibraryInfo) -> Unit,
     onRemoveLibrary: (InstalledLibraryEntity) -> Unit,
+    onImportFromFolder: () -> Unit,
+    conflicts: Map<String, List<String>>,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
@@ -82,6 +85,10 @@ fun LibrariesScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            val pickZip = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+            ) { uri -> if (uri != null) onAddZip(uri) }
+            androidx.compose.material3.TextButton(onClick = { pickZip.launch(arrayOf("application/zip", "application/x-zip-compressed")) }) { Text("Add .ZIP") }
             Button(
                 onClick = onSyncIndex,
                 enabled = isOnline,
@@ -137,6 +144,8 @@ fun LibrariesScreen(
 
         when (selectedTab) {
             0 -> {
+                OutlinedButton(onClick = onImportFromFolder) { Text("Import from ARDROID/Libraries folder") }
+                Spacer(Modifier.height(8.dp))
                 if (installedLibraries.isEmpty()) {
                     Text(
                         "No third-party libraries installed yet. Sync the Arduino Index or search GitHub to install libraries for offline compilation.",
@@ -175,6 +184,13 @@ fun LibrariesScreen(
                                         "Arch: ${lib.architectures} • Size: ${WorkspaceStorageManager.formatBytes(lib.sizeBytes)}",
                                         style = MaterialTheme.typography.labelSmall,
                                     )
+                                    conflicts[lib.name]?.let { others ->
+                                        Text(
+                                            "Conflicts with: ${others.joinToString()} (same header names)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
                                     if (lib.dependencies.isNotBlank()) {
                                         Text("Dependencies: ${lib.dependencies}", style = MaterialTheme.typography.labelSmall)
                                     }

@@ -90,7 +90,9 @@ fun GroupedBoardMenu(
     onDismiss: () -> Unit,
     onSelect: (BoardSpec) -> Unit,
 ) {
-    var open by remember(activeBoard?.id) { mutableStateOf(groupKeysFor(activeBoard)) }
+    // Every time the menu opens, all groups start collapsed; the current board's groups are only highlighted.
+    var open by remember(expandedMenu) { mutableStateOf(emptySet<String>()) }
+    val current = groupKeysFor(activeBoard)
     DropdownMenu(expanded = expandedMenu, onDismissRequest = onDismiss) {
         // DropdownMenu scrolls on its own; the explicit column keeps long trees usable on small phones.
         val rows = buildBoardRows(boards, open, forceExpand = false)
@@ -107,7 +109,12 @@ fun GroupedBoardMenu(
                                 contentDescription = if (row.expanded) "Collapse" else "Expand",
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("${row.title} (${row.count})", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${row.title} (${row.count})",
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (row.key in current) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     },
                     onClick = { open = open.toggled(row.key) },

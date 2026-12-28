@@ -1,5 +1,7 @@
 package com.example.ardroid.ui.screens
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -77,7 +79,8 @@ fun ProjectsScreen(
     onRenameProject: (ProjectEntity, String) -> Unit,
     onDuplicateProject: (ProjectEntity) -> Unit,
     onDeleteProject: (ProjectEntity) -> Unit,
-    onImportZip: (String, Uri) -> Unit,
+    onImportZip: (String, Uri, String?) -> Unit,
+    zipName: (Uri) -> String,
     onExportZip: (Uri) -> Unit,
     onNavigateToEditor: () -> Unit,
     enabledExtensions: Set<String> = emptySet(),
@@ -377,21 +380,38 @@ fun ProjectsScreen(
     }
 
     pendingImportUri?.let { uri ->
-        var importName by remember { mutableStateOf("Imported_Project") }
+        var importName by remember(uri) { mutableStateOf(zipName(uri).removeSuffix(".zip")) }
+        var board by remember(uri) { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { pendingImportUri = null },
             title = { Text("Import Project Archive") },
             text = {
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
                 OutlinedTextField(
                     value = importName,
                     onValueChange = { importName = it },
                     label = { Text("Workspace Name") },
                     singleLine = true,
                 )
+                listOf(null to "Auto-detect", "arduino:avr:uno" to "Arduino Uno", "arduino:avr:nano" to "Arduino Nano",
+                        "esp32:esp32:esp32" to "ESP32", "rp2040:rp2040:rpipico" to "Pico", "ch32v:ch32fun:ch32v003f4p6" to "CH32V003",
+                    ).plus(
+                        // STM8 chips appear once the STM8 extension is enabled.
+                        boards.filter { it.family == PlatformFamily.STM8 }.map { it.id to it.mcu.uppercase() },
+                    ).chunked(2).forEach { pair ->
+                        androidx.compose.foundation.layout.Row {
+                            pair.forEach { (id, label) ->
+                                androidx.compose.material3.TextButton(onClick = { board = id }) { Text(if (board == id) "✓ $label" else label) }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(onClick = {
-                    onImportZip(importName, uri)
+                    onImportZip(importName, uri, board)
                     pendingImportUri = null
                     onNavigateToEditor()
                 }) {

@@ -70,6 +70,8 @@ fun SerialMonitorScreen(
     onTogglePause: () -> Unit,
     onClear: () -> Unit,
     onSendText: (String) -> Unit,
+    logText: () -> String,
+    onEnding: (String) -> Unit,
     onSetBaudRate: (Int) -> Unit,
     onToggleTimestamps: (Boolean) -> Unit,
     onToggleAutoScroll: (Boolean) -> Unit,
@@ -220,6 +222,8 @@ fun SerialMonitorScreen(
         }
 
         Spacer(Modifier.height(6.dp))
+
+        SerialExtras(isConnected, onSendText, logText, onEnding)
 
         // Serial Output Terminal
         LazyColumn(

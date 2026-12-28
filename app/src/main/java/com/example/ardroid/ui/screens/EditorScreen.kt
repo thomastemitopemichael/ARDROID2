@@ -1,5 +1,12 @@
 package com.example.ardroid.ui.screens
 
+import androidx.compose.material.icons.filled.MenuBook
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.PointerEventPass
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -164,6 +171,7 @@ fun EditorScreen(
     onStopBuild: () -> Unit,
     onUpload: (Uri?) -> Unit,
     onToggleFold: (Int) -> Unit,
+    onClearOutput: () -> Unit = {},
     boardOptions: BoardOptionsState? = null,
     onOpenBoardOptions: () -> Unit = {},
     onDismissBoardOptions: () -> Unit = {},
@@ -200,6 +208,8 @@ fun EditorScreen(
     val activeTab = openTabs.firstOrNull { it.relativePath == activeTabPath }
     val connectedUsb = usbDevices.firstOrNull { it.deviceId == selectedUsbDeviceId }
 
+    // Markdown files open rendered; these are the ones switched to source editing.
+    var markdownEditing by remember(project.id) { mutableStateOf(emptySet<String>()) }
     var showBoardPicker by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var showExplorerSheet by remember { mutableStateOf(false) }
@@ -483,16 +493,40 @@ fun EditorScreen(
                             HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
                         }
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            CodeEditorPane(
-                                tab = activeTab,
-                                settings = settings,
-                                onUpdateCode = onUpdateCode,
-                                onToggleFold = onToggleFold,
-                                keyQueue = keyQueue,
-                                suppressSystemKeyboard = showKeyboard && (hideSystemKeyboard || kbPinned),
-                                onUndo = onUndo,
-                                onRedo = onRedo,
-                            )
+                            val isMarkdown = activeTab != null &&
+                                activeTab.fileName.substringAfterLast('.').lowercase() in setOf("md", "markdown")
+                            if (activeTab != null && isMarkdown && activeTab.relativePath !in markdownEditing) {
+                                MarkdownPreview(
+                                    markdown = activeTab.content,
+                                    projectRoot = java.io.File(project.rootPath),
+                                    relativePath = activeTab.relativePath,
+                                    dark = settings.darkTheme,
+                                    onOpenFile = onOpenTab,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                CodeEditorPane(
+                                    tab = activeTab,
+                                    settings = settings,
+                                    onUpdateCode = onUpdateCode,
+                                    onToggleFold = onToggleFold,
+                                    keyQueue = keyQueue,
+                                    suppressSystemKeyboard = showKeyboard && (hideSystemKeyboard || kbPinned),
+                                    onUndo = onUndo,
+                                    onRedo = onRedo,
+                                )
+                            }
+                            if (activeTab != null && isMarkdown) {
+                                val path = activeTab.relativePath
+                                Button(
+                                    onClick = {
+                                        markdownEditing = if (path in markdownEditing) markdownEditing - path else markdownEditing + path
+                                    },
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                                ) {
+                                    Text(if (path in markdownEditing) "Preview" else "Edit")
+                                }
+                            }
                         }
                     }
                 }
@@ -503,7 +537,7 @@ fun EditorScreen(
                         onDoubleTap = { consoleExpanded = !consoleExpanded },
                     )
                     Box(
-                        modifier = (if (consoleExpanded) Modifier.weight(1f) else Modifier.height(consoleHeightDp.dp))
+                        modifier = (if (consoleExpanded) Modifier.weight(1f) else Modifier.height(minOf(consoleHeightDp, maxOf(90f, totalH * 0.45f)).dp))
                             .fillMaxWidth(),
                     ) {
                         BuildConsolePane(
@@ -514,6 +548,7 @@ fun EditorScreen(
                             onClose = { consoleVisible = false; consoleExpanded = false },
                             exportItems = exportItems,
                             onExport = onExport,
+                            onClear = onClearOutput,
                             onDiagnosticClick = { file, _ ->
                                 val match = files.firstOrNull { it.name == file || it.relativePath.endsWith(file) }
                                 if (match != null) {
@@ -539,6 +574,21 @@ fun EditorScreen(
                             Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (isWideTablet && showExplorerPane) "Hide files" else "Files (${files.size})")
+                        }
+                        if (androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+                            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                        ) {
+                            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
+                                listOf(
+                                    Triple(Icons.AutoMirrored.Filled.Undo, "Undo", onUndo),
+                                    Triple(Icons.AutoMirrored.Filled.Redo, "Redo", onRedo),
+                                    Triple(Icons.Default.Save, "Save all", onSaveAll),
+                                    Triple(Icons.Default.PlayArrow, "Compile", onCompile),
+                                    Triple(Icons.Default.MenuBook, "Examples", onOpenExamples),
+                                ).forEach { (icon, label, action) ->
+                                    IconButton(onClick = action) { Icon(icon, contentDescription = label) }
+                                }
+                            }
                         }
                         TextButton(
                             onClick = { consoleVisible = !consoleVisible; if (!consoleVisible) consoleExpanded = false },
@@ -837,6 +887,27 @@ private fun CodeEditorPane(
         Row(
             modifier = Modifier
                 .weight(1f)
+                // A tap must never scroll the code upward: Compose brings the top of a tall
+                // text field (or the old cursor) into view when it takes focus.
+                .pointerInput(scrollV) {
+                    coroutineScope {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(false, PointerEventPass.Initial)
+                            val y = scrollV.value
+                            var moved = false
+                            do {
+                                val change = awaitPointerEvent(PointerEventPass.Initial).changes.first()
+                                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                            } while (change.pressed)
+                            if (!moved) launch {
+                                repeat(30) {
+                                    withFrameNanos { }
+                                    if (scrollV.value < y) scrollV.scrollTo(y)
+                                }
+                            }
+                        }
+                    }
+                }
                 .verticalScroll(scrollV),
         ) {
             if (settings.showLineNumbers) {
@@ -1053,6 +1124,7 @@ private fun BuildConsolePane(
     liveLog: String,
     buildResult: BuildResult?,
     onDiagnosticClick: (String, Int) -> Unit,
+    onClear: () -> Unit = {},
     expanded: Boolean = false,
     onToggleExpand: (() -> Unit)? = null,
     onClose: (() -> Unit)? = null,
@@ -1088,6 +1160,13 @@ private fun BuildConsolePane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+            TextButton(onClick = onClear, enabled = liveLog.isNotBlank(), modifier = Modifier.testTag("clear_console")) {
+                Text("Clear", style = MaterialTheme.typography.labelMedium)
+            }
             TextButton(
                 onClick = { copy(liveLog, "Log copied") },
                 enabled = liveLog.isNotBlank(),
@@ -1132,7 +1211,7 @@ private fun BuildConsolePane(
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
+            }
             copiedLabel?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
             }
