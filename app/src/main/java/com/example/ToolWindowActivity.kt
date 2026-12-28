@@ -12,14 +12,18 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
 import com.example.ardroid.ui.ArdroidViewModel
 import com.example.ardroid.ui.screens.Ch32vToolsScreen
+import com.example.ardroid.ui.screens.SerialMonitorScreen
 import com.example.ardroid.ui.screens.Stm8ToolsScreen
 
 /** One ViewModel for every window, so they share the USB connection and last build. */
@@ -43,17 +47,65 @@ class ToolWindowActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val vm = sharedViewModel()
-        val stm8 = intent.data?.lastPathSegment == "stm8"
-        title = if (stm8) "ST-Link tools" else "CH32V tools"
+        val tool = intent.data?.lastPathSegment
+        title = when (tool) {
+            "serial" -> "Serial Monitor"
+            "stm8" -> "ST-Link tools"
+            else -> "CH32V tools"
+        }
         setContent {
             val settings by vm.settings.collectAsState()
             val base = LocalDensity.current
             val zoomed = Density(base.density * settings.uiScalePercent / 100f, base.fontScale)
             CompositionLocalProvider(LocalDensity provides zoomed) { ArdroidTheme(darkTheme = settings.darkTheme) {
-                Surface(Modifier.safeDrawingPadding()) {
-                    if (stm8) Stm8ToolsScreen(controller = vm.stm8Tools) else Ch32vToolsScreen(controller = vm.ch32vTools)
+                Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    when (tool) {
+                        "serial" -> SerialWindow(vm)
+                        "stm8" -> Stm8ToolsScreen(controller = vm.stm8Tools)
+                        else -> Ch32vToolsScreen(controller = vm.ch32vTools)
+                    }
                 }
             } }
         }
     }
+}
+
+/** The Serial Monitor in its own window. Same connection and log as the Serial tab. */
+@androidx.compose.runtime.Composable
+private fun SerialWindow(vm: ArdroidViewModel) {
+    val usbDevices by vm.usbDevices.collectAsState()
+    val selectedDeviceId by vm.selectedUsbDeviceId.collectAsState()
+    val isConnected by vm.serialConnected.collectAsState()
+    val isPaused by vm.serialPaused.collectAsState()
+    val status by vm.serialStatus.collectAsState()
+    val messages by vm.serialMessages.collectAsState()
+    val settings by vm.settings.collectAsState()
+    val project by vm.activeProject.collectAsState()
+    SerialMonitorScreen(
+        usbDevices = usbDevices,
+        selectedDeviceId = selectedDeviceId,
+        isConnected = isConnected,
+        isPaused = isPaused,
+        statusMessage = status,
+        messages = messages,
+        settings = settings,
+        onRefreshDevices = vm::refreshUsbDevices,
+        onSelectDevice = vm::selectUsbDevice,
+        onRequestPermission = vm::requestUsbPermission,
+        onConnect = vm::connectSerial,
+        onDisconnect = vm::disconnectSerial,
+        onTogglePause = vm.serialMonitor::togglePause,
+        onClear = vm.serialMonitor::clearOutput,
+        onSendText = vm::sendSerialText,
+        logText = vm.serialMonitor::logText,
+        onEnding = { vm.serialMonitor.lineEnding = it },
+        onSetBaudRate = { baud ->
+            vm.viewModelScope.launch { vm.settingsRepo.setSerialBaudRate(baud) }
+            vm.serialMonitor.setBaudRate(baud)
+        },
+        onToggleTimestamps = { v -> vm.viewModelScope.launch { vm.settingsRepo.setSerialShowTimestamps(v) } },
+        onToggleAutoScroll = { v -> vm.viewModelScope.launch { vm.settingsRepo.setSerialAutoScroll(v) } },
+        onToggleNewline = { v -> vm.viewModelScope.launch { vm.settingsRepo.setSerialSendNewline(v) } },
+        projectName = project?.name,
+    )
 }
