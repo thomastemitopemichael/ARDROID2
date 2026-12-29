@@ -20,7 +20,21 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import com.example.ardroid.ui.CutoutFrame
+import com.example.ardroid.ui.StripAction
 import androidx.compose.material3.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
@@ -67,6 +81,13 @@ fun openMarkdownWindow(context: Context, projectRoot: String, relativePath: Stri
 class ToolWindowActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            // Draw beside the camera hole too, instead of leaving a black margin there.
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         val vm = sharedViewModel()
         val tool = intent.data?.lastPathSegment
         val mdRoot = intent.data?.getQueryParameter("root").orEmpty()
@@ -82,12 +103,32 @@ class ToolWindowActivity : ComponentActivity() {
             val base = LocalDensity.current
             val zoomed = Density(base.density * settings.uiScalePercent / 100f, base.fontScale)
             CompositionLocalProvider(LocalDensity provides zoomed) { ArdroidTheme(darkTheme = settings.darkTheme) {
-                Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    when (tool) {
-                        "md" -> MarkdownWindow(java.io.File(mdRoot), mdPath, settings.darkTheme)
-                        "serial" -> SerialWindow(vm)
-                        "stm8" -> Stm8ToolsScreen(controller = vm.stm8Tools)
-                        else -> Ch32vToolsScreen(controller = vm.ch32vTools)
+                val connected by vm.serialConnected.collectAsState()
+                val paused by vm.serialPaused.collectAsState()
+                // Shown beside the camera hole on phones that have one at the side in landscape.
+                val actions = buildList {
+                    add(StripAction(Icons.Default.Close, "Close window") { finishAndRemoveTask() })
+                    if (tool == "serial") {
+                        add(StripAction(if (connected) Icons.Default.LinkOff else Icons.Default.Link, if (connected) "Disconnect" else "Connect", connected) {
+                            if (connected) vm.disconnectSerial() else vm.connectSerial()
+                        })
+                        add(StripAction(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (paused) "Resume" else "Pause", paused) {
+                            vm.serialMonitor.togglePause()
+                        })
+                        add(StripAction(Icons.Default.Delete, "Clear output") { vm.serialMonitor.clearOutput() })
+                    }
+                }
+                CutoutFrame(actions) { used ->
+                    val safe = if (used != null) WindowInsets.safeDrawing.exclude(used) else WindowInsets.safeDrawing
+                    Surface(Modifier.fillMaxSize()) {
+                        Box(Modifier.windowInsetsPadding(safe)) {
+                            when (tool) {
+                                "md" -> MarkdownWindow(java.io.File(mdRoot), mdPath, settings.darkTheme)
+                                "serial" -> SerialWindow(vm)
+                                "stm8" -> Stm8ToolsScreen(controller = vm.stm8Tools)
+                                else -> Ch32vToolsScreen(controller = vm.ch32vTools)
+                            }
+                        }
                     }
                 }
             } }
