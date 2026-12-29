@@ -32,27 +32,11 @@ class SerialMonitorManager(
     private val _statusMessage = MutableStateFlow<String?>("Disconnected")
     val statusMessageFlow: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    var logFile: java.io.File? = null
+    var logFile: java.io.File?
+        get() = SerialLog.file
+        set(value) { SerialLog.file = value }
     var lineEnding = "\r\n"
-    fun logText(): String = logFile?.takeIf { it.isFile }?.readText().orEmpty()
-    private var logAtLineStart = true
-    private val logTime = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS ", java.util.Locale.US)
-
-    /** Appends received bytes to the log, putting the date and time in front of every line. */
-    private fun record(bytes: ByteArray) {
-        runCatching {
-            val f = logFile ?: return
-            if (f.length() > 8_000_000) f.renameTo(java.io.File(f.path + ".old"))
-            val stamp = logTime.format(java.util.Date()).toByteArray()
-            val out = java.io.ByteArrayOutputStream(bytes.size + stamp.size)
-            for (b in bytes) {
-                if (logAtLineStart) out.write(stamp)
-                out.write(b.toInt())
-                logAtLineStart = b == '\n'.code.toByte()
-            }
-            f.appendBytes(out.toByteArray())
-        }
-    }
+    fun logText(): String = SerialLog.text()
 
     fun connect(deviceId: Int, baudRate: Int, scope: CoroutineScope) {
         disconnect()
@@ -65,7 +49,7 @@ class SerialMonitorManager(
         activeConnection = conn
         _connected.value = true
         // Don't glue the new session onto a half-received line of the last one.
-        if (!logAtLineStart) record(byteArrayOf('\n'.code.toByte()))
+        SerialLog.endLine()
         _statusMessage.value = "Connected @ $baudRate baud (${conn.driverKind.label})"
         appendMessage(SerialMessage(System.currentTimeMillis(), "[CONNECTED] ${conn.device.productName ?: conn.device.deviceName} @ $baudRate baud", isSystemNotice = true))
 
@@ -97,7 +81,7 @@ class SerialMonitorManager(
                     val got = kotlinx.coroutines.withTimeoutOrNull(200) { rx.receiveCatching() }
                     if (got == null) { if (line.size() > 0) emit(); continue }
                     val chunk = got.getOrNull() ?: break
-                    record(chunk)
+                    SerialLog.record(chunk)
                     for (b in chunk) {
                         if (b == '\n'.code.toByte()) emit()
                         else { line.write(b.toInt()); if (line.size() >= 512) emit() }
@@ -159,5 +143,58 @@ class SerialMonitorManager(
 
     private fun appendMessage(msg: SerialMessage) {
         _messages.update { it.takeLast(1999) + msg }
+    }
+}
+
+/**
+ * The saved serial log. Data is only written between [start] and [stop], and every
+ * line gets the date and time in front of it.
+ */
+object SerialLog {
+    var file: java.io.File? = null
+    private val _logging = MutableStateFlow(false)
+    val logging: StateFlow<Boolean> = _logging.asStateFlow()
+    private var atLineStart = true
+    private val time = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS ", java.util.Locale.US)
+
+    /** Begins a new, empty log. */
+    @Synchronized
+    fun start() {
+        file?.let { f ->
+            f.delete()
+            java.io.File(f.path + ".old").delete()
+        }
+        atLineStart = true
+        _logging.value = true
+    }
+
+    @Synchronized
+    fun stop() {
+        _logging.value = false
+    }
+
+    fun text(): String = file?.takeIf { it.isFile }?.readText().orEmpty()
+
+    /** Don't glue a new connection onto a half-received line of the last one. */
+    @Synchronized
+    fun endLine() {
+        if (!atLineStart) record(byteArrayOf('\n'.code.toByte()))
+    }
+
+    @Synchronized
+    fun record(bytes: ByteArray) {
+        if (!_logging.value) return
+        runCatching {
+            val f = file ?: return
+            if (f.length() > 8_000_000) f.renameTo(java.io.File(f.path + ".old"))
+            val stamp = time.format(java.util.Date()).toByteArray()
+            val out = java.io.ByteArrayOutputStream(bytes.size + stamp.size)
+            for (b in bytes) {
+                if (atLineStart) out.write(stamp)
+                out.write(b.toInt())
+                atLineStart = b == '\n'.code.toByte()
+            }
+            f.appendBytes(out.toByteArray())
+        }
     }
 }
