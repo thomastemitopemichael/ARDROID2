@@ -110,7 +110,7 @@ class ToolWindowActivity : ComponentActivity() {
                     add(StripAction(Icons.Default.Close, "Close window") { finishAndRemoveTask() })
                     if (tool == "serial") {
                         add(StripAction(if (connected) Icons.Default.LinkOff else Icons.Default.Link, if (connected) "Disconnect" else "Connect", connected) {
-                            if (connected) vm.disconnectSerial() else vm.connectSerial()
+                            if (connected) vm.disconnectSerial() else vm.connectSerial(settings.serialBaudRate)
                         })
                         add(StripAction(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (paused) "Resume" else "Pause", paused) {
                             vm.serialMonitor.togglePause()
