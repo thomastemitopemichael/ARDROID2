@@ -20,6 +20,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
+import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.SpaceBar
+import androidx.compose.material.icons.filled.KeyboardCapslock
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Keyboard
@@ -388,6 +400,30 @@ private fun HeaderIcon(
     }
 }
 
+/** A key face with an icon: the symbol characters are missing or misdrawn in some phones' fonts. */
+private data class Glyph(val icon: androidx.compose.ui.graphics.vector.ImageVector, val text: String = "", val iconFirst: Boolean = true)
+
+private val GLYPHS: Map<String, Glyph> = mapOf(
+    "↑" to Glyph(Icons.Default.ArrowUpward),
+    "↓" to Glyph(Icons.Default.ArrowDownward),
+    "←" to Glyph(Icons.AutoMirrored.Filled.ArrowBack),
+    "→" to Glyph(Icons.AutoMirrored.Filled.ArrowForward),
+    "⌫" to Glyph(Icons.AutoMirrored.Filled.Backspace),
+    "⏎" to Glyph(Icons.AutoMirrored.Filled.KeyboardReturn),
+    "⇤" to Glyph(Icons.AutoMirrored.Filled.FormatIndentDecrease),
+    "␣" to Glyph(Icons.Default.SpaceBar),
+    "⇧" to Glyph(Icons.Default.KeyboardCapslock),
+    "←Word" to Glyph(Icons.AutoMirrored.Filled.ArrowBack, "Word"),
+    "Word→" to Glyph(Icons.AutoMirrored.Filled.ArrowForward, "Word", iconFirst = false),
+    "↑Blk" to Glyph(Icons.Default.ArrowUpward, "Blk"),
+    "Blk↓" to Glyph(Icons.Default.ArrowDownward, "Blk", iconFirst = false),
+    "Ln↑" to Glyph(Icons.Default.ArrowUpward, "Ln", iconFirst = false),
+    "Ln↓" to Glyph(Icons.Default.ArrowDownward, "Ln", iconFirst = false),
+    "◂Find" to Glyph(Icons.Default.ChevronLeft, "Find"),
+    "Find▸" to Glyph(Icons.Default.ChevronRight, "Find", iconFirst = false),
+    "{ }↔" to Glyph(Icons.Default.SwapHoriz, "{}", iconFirst = false),
+)
+
 /** A key that fires on touch-down (not on release, like a real keyboard) and auto-repeats while held if [repeat]. */
 @Composable
 private fun KeyButton(
@@ -433,13 +469,27 @@ private fun KeyButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            fontSize = fontSize,
-            fontFamily = FontFamily.Monospace,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-        )
+        val color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+        val glyph = GLYPHS[label]
+        val text: @Composable (String) -> Unit = {
+            Text(
+                text = it,
+                fontSize = fontSize,
+                fontFamily = FontFamily.Monospace,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                color = color,
+            )
+        }
+        if (glyph == null) {
+            text(label)
+        } else {
+            val iconSize = with(LocalDensity.current) { (fontSize * 1.25f).toDp() }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!glyph.iconFirst) text(glyph.text)
+                Icon(glyph.icon, contentDescription = label, modifier = Modifier.size(iconSize), tint = color)
+                if (glyph.iconFirst && glyph.text.isNotEmpty()) text(glyph.text)
+            }
+        }
     }
 }

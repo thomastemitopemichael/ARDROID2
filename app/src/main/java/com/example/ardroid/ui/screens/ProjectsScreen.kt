@@ -1,5 +1,7 @@
 package com.example.ardroid.ui.screens
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import android.net.Uri
@@ -78,6 +80,8 @@ import java.util.Date
 
 private enum class ProjectSort(val label: String) { RECENT("Recent"), NAME("Name"), CONTROLLER("Controller") }
 
+private enum class ProjectView(val label: String) { GRID("Grid"), LIST("List"), COMPACT("Compact") }
+
 private fun familyName(stored: String): String =
     PlatformFamily.entries.firstOrNull { it.name == stored }?.shortTag ?: stored
 
@@ -109,6 +113,10 @@ fun ProjectsScreen(
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
     val selected = projects.filter { it.id in selectedIds }
+    val viewPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("projects_view", 0)
+    var viewMode by remember {
+        mutableStateOf(ProjectView.entries.firstOrNull { it.name == viewPrefs.getString("mode", null) } ?: ProjectView.GRID)
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -261,6 +269,18 @@ fun ProjectsScreen(
                 ProjectSort.entries.forEach { mode ->
                     FilterChip(selected = sortMode == mode, onClick = { sortMode = mode }, label = { Text(mode.label) })
                 }
+                Spacer(Modifier.width(12.dp))
+                Text("View:", style = MaterialTheme.typography.labelMedium)
+                ProjectView.entries.forEach { mode ->
+                    FilterChip(
+                        selected = viewMode == mode,
+                        onClick = {
+                            viewMode = mode
+                            viewPrefs.edit().putString("mode", mode.name).apply()
+                        },
+                        label = { Text(mode.label) },
+                    )
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -286,10 +306,10 @@ fun ProjectsScreen(
                 Text("No projects match.", style = MaterialTheme.typography.bodyMedium)
             }
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 320.dp),
+                columns = if (viewMode == ProjectView.GRID) GridCells.Adaptive(minSize = 320.dp) else GridCells.Fixed(1),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (viewMode == ProjectView.COMPACT) 2.dp else 10.dp),
             ) {
                 sections.forEach { (title, list) ->
                     if (title != null) {
@@ -307,7 +327,37 @@ fun ProjectsScreen(
                             selectedIds = if (proj.id in selectedIds) selectedIds - proj.id else selectedIds + proj.id
                         }
 
-                        Card(
+                        if (viewMode == ProjectView.COMPACT) {
+                            // One line per project; the other actions are in the Grid and List views.
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                    )
+                                    .clickable {
+                                        if (selected.isEmpty()) {
+                                            onOpenProject(proj)
+                                            onNavigateToEditor()
+                                        } else {
+                                            toggle()
+                                        }
+                                    }
+                                    .testTag("project_card_${proj.name}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = proj.id in selectedIds, onCheckedChange = { toggle() })
+                                Text(proj.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    boardName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                )
+                            }
+                        } else Card(
                             // While selecting, tapping a card ticks it instead of opening it.
                             onClick = {
                                 if (selected.isEmpty()) {
