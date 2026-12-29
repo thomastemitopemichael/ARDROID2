@@ -20,6 +20,7 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
     var saved by remember { mutableStateOf(prefs.getString("commands", "") ?: "") }
     var draft by remember { mutableStateOf<String?>(null) }
     var logName by remember { mutableStateOf<String?>(null) }
+    val logging by com.example.ardroid.serialmonitor.SerialLog.logging.collectAsState()
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) runCatching {
             context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(logText().toByteArray()) }
@@ -40,9 +41,18 @@ fun SerialExtras(canSend: Boolean, onSend: (String) -> Unit, logText: () -> Stri
             }
         }
     }
-    Row {
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
         TextButton(onClick = { ending = (ending + 1) % 3 }) { Text(endings[ending].first) }
         TextButton(onClick = { draft = saved }) { Text(if (commands.isEmpty()) "Add command buttons" else "Edit buttons") }
+        TextButton(onClick = {
+            if (logging) {
+                // Stopping goes straight to naming the file, so the log isn't forgotten.
+                com.example.ardroid.serialmonitor.SerialLog.stop()
+                logName = serialLogName(projectName).removeSuffix(".txt")
+            } else {
+                com.example.ardroid.serialmonitor.SerialLog.start()
+            }
+        }) { Text(if (logging) "Stop logging" else "Start logging") }
         TextButton(onClick = { logName = serialLogName(projectName).removeSuffix(".txt") }) { Text("Save log") }
     }
     logName?.let { name ->
