@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -202,15 +204,41 @@ fun ArdroidApp(
     ArdroidTheme(darkTheme = settings.darkTheme) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
-            val showRail = useRail && railVisible && !hideChrome
+            // Focus mode also hides the phone's status and navigation bars (swipe from an edge to peek).
+            val view = androidx.compose.ui.platform.LocalView.current
+            val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+            androidx.compose.runtime.LaunchedEffect(hideChrome, windowFocused) {
+                val window = (view.context as? android.app.Activity)?.window ?: return@LaunchedEffect
+                val bars = androidx.core.view.WindowCompat.getInsetsController(window, view)
+                val types = androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                if (hideChrome) {
+                    bars.systemBarsBehavior =
+                        androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    bars.hide(types)
+                } else {
+                    bars.show(types)
+                }
+            }
+
+            val navActions = allNavItems.map { item ->
+                StripAction(item.icon, item.label, currentDest?.hasRoute(item.route::class) == true) { navigateTo(item.route) }
+            }
+            val stripActions = if (hideChrome) {
+                listOf(StripAction(Icons.Default.FullscreenExit, "Leave focus mode") { focusMode = false }) + navActions
+            } else {
+                navActions
+            }
+
+            CutoutFrame(stripActions) { usedByStrip ->
+            val showRail = useRail && railVisible && !hideChrome && usedByStrip == null
 
             Scaffold(
-                contentWindowInsets = WindowInsets.safeDrawing,
+                contentWindowInsets = usedByStrip?.let { WindowInsets.safeDrawing.exclude(it) } ?: WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     if (!hideChrome) TopAppBar(
                         navigationIcon = {
-                            if (useRail) {
+                            if (useRail && usedByStrip == null) {
                                 IconButton(
                                     onClick = { railVisible = !railVisible },
                                     modifier = Modifier.testTag("toggle_sidebar"),
@@ -587,6 +615,7 @@ fun ArdroidApp(
                         }
                     }
                 }
+            }
             }
         }
     }
